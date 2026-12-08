@@ -1,6 +1,6 @@
 """Typed response contracts for risk, compliance, exposure, and reports."""
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -27,6 +27,9 @@ class RiskFactorsRead(BaseModel):
     kev: bool | None = None
     epss: float | None = None
     threatIntelSource: str | None = None
+    epssPoints: int | None = None
+    kevPoints: int | None = None
+    unknownFactors: list[str] = Field(default_factory=list)
 
 
 class RiskPriorityRead(FindingRead):
@@ -40,6 +43,7 @@ class RiskPriorityRead(FindingRead):
     epss: float | None = None
     threatIntelSource: str | None = None
     riskFactors: RiskFactorsRead
+    riskExplanation: str
 
 
 class RiskPriorityResponse(BaseModel):
@@ -109,6 +113,18 @@ class AttackPathRead(BaseModel):
     source: str
     verified: bool
     riskScore: int = Field(ge=0)
+    provenance: str = "unknown"
+    confidence: float = Field(ge=0, le=1)
+    evidence: str = ""
+
+
+class AssetRelationshipCreate(BaseModel):
+    from_asset_id: str = Field(min_length=2, max_length=120)
+    to_asset_id: str = Field(min_length=2, max_length=120)
+    relationship: str = Field(min_length=2, max_length=80)
+    provenance: Literal["verified", "imported", "inferred", "unknown"]
+    confidence: float = Field(ge=0, le=1)
+    evidence: str = Field(min_length=3, max_length=2000)
 
 
 class AttackPathsRead(BaseModel):
@@ -123,6 +139,7 @@ class SLAForecastItem(BaseModel):
     assetId: str
     dueAt: str
     daysRemaining: float
+    dueSource: str
 
 
 class SLAForecastRead(BaseModel):

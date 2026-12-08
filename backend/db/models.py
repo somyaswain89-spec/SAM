@@ -48,6 +48,9 @@ class Asset(Base):
         String(40), default="Unknown", server_default="Unknown"
     )
     owner: Mapped[str] = mapped_column(String(255), default="", server_default="")
+    assigned_owner_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     environment: Mapped[str] = mapped_column(
         String(80), default="Unknown", server_default="Unknown"
     )
@@ -63,6 +66,119 @@ class Asset(Base):
     findings: Mapped[list[Finding]] = relationship(
         back_populates="asset", cascade="all, delete-orphan"
     )
+
+
+class AssetLifecycleEvent(Base):
+    """Append-only record of an authorized asset lifecycle transition."""
+
+    __tablename__ = "asset_lifecycle_events"
+    __table_args__ = (
+        UniqueConstraint("asset_id", "idempotency_key", name="uq_lifecycle_asset_idempotency"),
+        Index("ix_lifecycle_asset_created", "asset_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    asset_id: Mapped[str] = mapped_column(ForeignKey("assets.id", ondelete="RESTRICT"), index=True)
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    previous_status: Mapped[str] = mapped_column(String(40), nullable=False)
+    new_status: Mapped[str] = mapped_column(String(40), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[str] = mapped_column(String(40), nullable=False)
+
+
+class LifecycleNotification(Base):
+    """Transactional notification outbox entry for an asset lifecycle event."""
+
+    __tablename__ = "lifecycle_notifications"
+    __table_args__ = (
+        UniqueConstraint("event_id", "recipient", name="uq_lifecycle_notification_recipient"),
+        Index("ix_lifecycle_notifications_status_created", "status", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    event_id: Mapped[str] = mapped_column(
+        ForeignKey("asset_lifecycle_events.id", ondelete="CASCADE"), nullable=False
+    )
+    asset_id: Mapped[str] = mapped_column(ForeignKey("assets.id", ondelete="RESTRICT"), nullable=False)
+    recipient: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    last_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    sent_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    created_at: Mapped[str] = mapped_column(String(40), nullable=False)
+
+
+class SlaPolicy(Base):
+    __tablename__ = "sla_policies"
+    __table_args__ = (CheckConstraint("remediation_days > 0", name="ck_sla_policy_days_positive"),)
+
+    severity: Mapped[str] = mapped_column(String(24), primary_key=True)
+    remediation_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    updated_at: Mapped[str] = mapped_column(String(40), nullable=False)
+
+
+class AssetRelationship(Base):
+    __tablename__ = "asset_relationships"
+    __table_args__ = (
+        UniqueConstraint(
+            "from_asset_id", "to_asset_id", "relationship", name="uq_asset_relationship"
+        ),
+        CheckConstraint("from_asset_id <> to_asset_id", name="ck_asset_relationship_not_self"),
+        CheckConstraint(
+            "confidence >= 0 AND confidence <= 1", name="ck_asset_relationship_confidence"
+        ),
+        Index("ix_asset_relationship_from_to", "from_asset_id", "to_asset_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    from_asset_id: Mapped[str] = mapped_column(ForeignKey("assets.id", ondelete="RESTRICT"))
+    to_asset_id: Mapped[str] = mapped_column(ForeignKey("assets.id", ondelete="RESTRICT"))
+    relationship: Mapped[str] = mapped_column(String(80), nullable=False)
+    provenance: Mapped[str] = mapped_column(String(24), nullable=False)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    evidence: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[str] = mapped_column(String(40), nullable=False)
+
+
+class ComplianceControl(Base):
+    __tablename__ = "compliance_controls"
+    __table_args__ = (
+        UniqueConstraint("framework", "control_id", name="uq_compliance_framework_control"),
+        CheckConstraint(
+            "status IN ('not_assessed','compliant','partial','non_compliant','not_applicable')",
+            name="ck_compliance_control_status",
+        ),
+        Index("ix_compliance_framework_status", "framework", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    framework: Mapped[str] = mapped_column(String(80), nullable=False)
+    control_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    title: Mapped[str] = mapped_column(String(500), nullable=False)
+    owner: Mapped[str] = mapped_column(String(320), default="", server_default="")
+    status: Mapped[str] = mapped_column(String(24), default="not_assessed", server_default="not_assessed")
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[str] = mapped_column(String(40), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(40), nullable=False)
+
+
+class ComplianceEvidence(Base):
+    __tablename__ = "compliance_evidence"
+    __table_args__ = (Index("ix_compliance_evidence_control_created", "control_id", "created_at"),)
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    control_id: Mapped[str] = mapped_column(
+        ForeignKey("compliance_controls.id", ondelete="CASCADE"), nullable=False
+    )
+    reference: Mapped[str] = mapped_column(String(2000), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    recorded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[str] = mapped_column(String(40), nullable=False)
 
 
 class Finding(Base):

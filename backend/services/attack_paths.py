@@ -2,8 +2,10 @@
 
 import json
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.db.models import AssetRelationship
 from backend.repositories.attack_paths import AttackPathRepository
 
 
@@ -43,15 +45,38 @@ def list_attack_paths(session: Session) -> dict:
                     "to": {"id": target.id, "name": target.name},
                     "relationship": "depends_on",
                     "source": "asset attributes",
-                    "verified": True,
+                    "verified": False,
+                    "provenance": "imported",
+                    "confidence": 0.5,
+                    "evidence": "Legacy depends_on asset attribute; provenance not independently verified.",
                     "riskScore": (critical_counts.get(asset.id, 0) * 25)
                     + (20 if asset.classification == "External facing" else 0)
                     + (20 if target.criticality == "Critical" else 0),
                 }
             )
+    for relation in session.scalars(select(AssetRelationship)).all():
+        source = by_id.get(relation.from_asset_id)
+        target = by_id.get(relation.to_asset_id)
+        if source is None or target is None:
+            continue
+        paths.append(
+            {
+                "from": {"id": source.id, "name": source.name},
+                "to": {"id": target.id, "name": target.name},
+                "relationship": relation.relationship,
+                "source": relation.provenance,
+                "verified": relation.provenance == "verified",
+                "provenance": relation.provenance,
+                "confidence": relation.confidence,
+                "evidence": relation.evidence,
+                "riskScore": (critical_counts.get(source.id, 0) * 25)
+                + (20 if source.classification == "External facing" else 0)
+                + (20 if target.criticality == "Critical" else 0),
+            }
+        )
     ordered = sorted(paths, key=_path_sort_key)
     return {
         "items": ordered,
         "total": len(ordered),
-        "note": "Only explicitly recorded depends_on relationships are returned; missing relationships are not inferred.",
+        "note": "Stored relationships and legacy explicit depends_on records only; inferred topology is never fabricated. Provenance and confidence are shown per edge.",
     }

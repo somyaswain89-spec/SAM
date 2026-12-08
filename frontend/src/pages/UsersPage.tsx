@@ -7,14 +7,14 @@ import { api } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { LoadError, Loading, PageHeader, Panel } from '../components/Panel';
 
-type Role = 'admin' | 'security_admin' | 'analyst' | 'auditor' | 'viewer';
+type Role = 'admin' | 'security_admin' | 'analyst' | 'auditor' | 'viewer' | 'application_owner';
 type UserRecord = { id: number; email: string; role: Role; active: boolean };
 type UserPageResult = { items: UserRecord[]; total: number; limit: number; offset: number };
 
 const createSchema = z.object({
   email: z.string().email('Enter a valid work email'),
   password: z.string().min(12, 'Use at least 12 characters').max(256),
-  role: z.enum(['admin', 'security_admin', 'analyst', 'auditor', 'viewer']),
+  role: z.enum(['admin', 'security_admin', 'analyst', 'auditor', 'viewer', 'application_owner']),
 });
 type CreateValues = z.infer<typeof createSchema>;
 

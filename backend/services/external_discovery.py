@@ -372,7 +372,7 @@ def review_candidate(
                 environment="Unknown",
                 criticality="Medium",
                 compliance=None,
-                status="Active",
+                status="Pending Verification",
                 waf=None,
                 source="certspotter",
                 source_id=candidate.hostname,

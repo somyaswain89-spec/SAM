@@ -91,7 +91,7 @@ export function ExposurePage() {
   const countFor = (kind: string, classification: string) => classifications.find((row) => row.kind === kind && row.classification === classification)?.n ?? 0;
 
   return <>
-    <PageHeader title="Attack surface" description="Review SAM inventory and discover public hostnames from certificate transparency for domains your organization is authorized to monitor." actions={<button className="secondary" onClick={() => void Promise.all([status.refetch(), targets.refetch(), runs.refetch(), candidates.refetch(), summary.refetch(), knownExternal.refetch()])}>Refresh</button>} />
+    <PageHeader title="Attack surface" description="Review SAM inventory and authorized passive certificate discovery. Accepted candidates enter inventory as Pending Verification; they are not assumed live or vulnerable." actions={<button className="secondary" onClick={() => void Promise.all([status.refetch(), targets.refetch(), runs.refetch(), candidates.refetch(), summary.refetch(), knownExternal.refetch()])}>Refresh</button>} />
 
     {status.isPending ? <Loading /> : status.error ? <LoadError message={status.error.message} retry={() => void status.refetch()} /> : <div className={`notice ${status.data.configured ? '' : 'warning'}`}>
       <strong>{status.data.provider}: {status.data.configured ? 'configured' : 'not configured'}</strong>
@@ -130,14 +130,14 @@ export function ExposurePage() {
       {candidates.isPending ? <Loading /> : candidates.error ? <LoadError message={candidates.error.message} retry={() => void candidates.refetch()} /> : candidates.data.items.length === 0 ? <Empty>No hostnames are awaiting review.</Empty> : <div className="exposure-candidates">{candidates.data.items.map((candidate) => <article className="answer-card" key={candidate.id}>
         <div className="request-head"><div><strong>{candidate.hostname}</strong><span>Domain {candidate.domain} · first observed {new Date(candidate.first_seen_at).toLocaleString()} · last observed {new Date(candidate.last_seen_at).toLocaleString()}</span></div><span className="pill">Pending review</span></div>
         <div className="exposure-evidence"><span>Issuer: {String(candidate.evidence.issuer ?? 'unknown')}</span><span>Certificate expires: {String(candidate.evidence.not_after ?? 'unknown')}</span><span>Revoked: {String(candidate.evidence.revoked ?? 'unknown')}</span><span>Certificate fingerprint: {String(candidate.evidence.certificate_sha256 ?? 'not provided')}</span></div>
-        {canManage && <><label className="exposure-review-note">Review note<input value={reviewNotes[candidate.id] ?? ''} onChange={(event) => setReviewNotes((value) => ({ ...value, [candidate.id]: event.target.value }))} minLength={3} maxLength={1000} placeholder="Owner validation or reason to dismiss" /></label><div className="actions-row"><button className="primary" disabled={review.isPending || (reviewNotes[candidate.id] ?? '').trim().length < 3} onClick={() => review.mutate({ candidate, decision: 'accept' })}>Add verified hostname to inventory</button><button className="secondary" disabled={review.isPending || (reviewNotes[candidate.id] ?? '').trim().length < 3} onClick={() => review.mutate({ candidate, decision: 'dismiss' })}>Dismiss candidate</button></div></>}
+        {canManage && <><label className="exposure-review-note">Review note<input value={reviewNotes[candidate.id] ?? ''} onChange={(event) => setReviewNotes((value) => ({ ...value, [candidate.id]: event.target.value }))} minLength={3} maxLength={1000} placeholder="Owner validation or reason to dismiss" /></label><div className="actions-row"><button className="primary" disabled={review.isPending || (reviewNotes[candidate.id] ?? '').trim().length < 3} onClick={() => review.mutate({ candidate, decision: 'accept' })}>Add as pending verification</button><button className="secondary" disabled={review.isPending || (reviewNotes[candidate.id] ?? '').trim().length < 3} onClick={() => review.mutate({ candidate, decision: 'dismiss' })}>Dismiss candidate</button></div></>}
       </article>)}</div>}
       {review.error && <div className="notice error" role="alert">{review.error.message}</div>}
     </Panel>
 
     <Panel title="Latest discovery runs">
       {runs.isPending ? <Loading /> : runs.error ? <LoadError message={runs.error.message} retry={() => void runs.refetch()} /> : <ApiTable rows={runs.data.items} columns={[
-        { key: 'domain', label: 'Domain' }, { key: 'status', label: 'Status' }, { key: 'started_at', label: 'Started' },
+        { key: 'domain', label: 'Domain' }, { key: 'status', label: 'Review status' }, { key: 'started_at', label: 'Started' },
         { key: 'pages_read', label: 'Pages' }, { key: 'records_read', label: 'Issuances' },
         { key: 'candidates_created', label: 'New candidates' }, { key: 'candidates_updated', label: 'Updated candidates' }, { key: 'error', label: 'Error' },
       ]} />}

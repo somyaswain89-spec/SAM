@@ -70,6 +70,11 @@ export const api = {
     body: JSON.stringify(body),
     headers: { 'Idempotency-Key': crypto.randomUUID() },
   }),
+  put: <T>(path: string, body: unknown) => send<T>(path, {
+    method: 'PUT',
+    body: JSON.stringify(body),
+    headers: { 'Idempotency-Key': crypto.randomUUID() },
+  }),
   delete: <T>(path: string) => send<T>(path, { method: 'DELETE' }),
   upload: <T>(path: string, body: FormData) => send<T>(path, {
     method: 'POST',
@@ -117,6 +122,7 @@ export type Asset = {
   kind: 'Website' | 'Server';
   classification: string;
   owner: string;
+  assigned_owner_user_id?: number | null;
   environment: string;
   criticality: string;
   compliance: number | null;

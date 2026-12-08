@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.core.database import get_db
 from backend.core.security import current_user, require_roles
+from backend.db.models import LifecycleNotification, User
 from backend.schemas.common import AssetCreate, AssetRead, AssetUpdate, PageResponse
 from backend.services.assets import (
     AssetConflict,
@@ -74,6 +76,12 @@ def create_asset(
     user=Depends(require_roles("admin", "security_admin", "analyst")),
     session: Session = Depends(get_db),
 ):
+    if body.assigned_owner_user_id is not None:
+        if user["role"] not in {"admin", "security_admin"}:
+            raise HTTPException(403, "Only administrators can assign Application Owners")
+        assigned = session.get(User, body.assigned_owner_user_id)
+        if assigned is None or assigned.role != "application_owner" or not assigned.active:
+            raise HTTPException(422, "Assigned user must be an active Application Owner")
     try:
         return execute_idempotently(
             session,
@@ -90,6 +98,22 @@ def create_asset(
         raise HTTPException(409, "Asset ID already exists") from None
     except IntegrityError:
         raise HTTPException(409, "Asset conflicts with an existing record") from None
+
+
+@router.get("/lifecycle-notifications")
+def lifecycle_notifications(
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    user=Depends(current_user),
+    session: Session = Depends(get_db),
+):
+    rows = session.scalars(
+        select(LifecycleNotification)
+        .order_by(LifecycleNotification.created_at.desc(), LifecycleNotification.id)
+        .limit(limit)
+        .offset(offset)
+    ).all()
+    return {"items": rows, "limit": limit, "offset": offset}
 
 
 @router.get("/{asset_id}", response_model=AssetRead)
@@ -126,6 +150,12 @@ def update_asset(
         raise HTTPException(422, "This field cannot be null")
     if not data:
         raise HTTPException(400, "No update fields supplied")
+    if "assigned_owner_user_id" in data and data["assigned_owner_user_id"] is not None:
+        if user["role"] not in {"admin", "security_admin"}:
+            raise HTTPException(403, "Only administrators can assign Application Owners")
+        assigned = session.get(User, data["assigned_owner_user_id"])
+        if assigned is None or assigned.role != "application_owner" or not assigned.active:
+            raise HTTPException(422, "Assigned user must be an active Application Owner")
     try:
         return execute_idempotently(
             session,

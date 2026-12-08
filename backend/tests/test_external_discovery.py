@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from conftest import QA_PASSWORD
 from sqlalchemy import select
 
 from backend.core.database import SessionLocal
@@ -118,14 +119,14 @@ def test_discovery_mutations_are_role_checked_and_reactivation_requires_new_atte
         headers={**auth, "Idempotency-Key": "discovery-viewer-create-0001"},
         json={
             "email": "discovery-viewer@sam.local",
-            "password": "viewer-initial-password",
+            "password": QA_PASSWORD,
             "role": "viewer",
         },
     )
     assert viewer.status_code == 201
     login = client.post(
         "/api/v1/auth/login",
-        json={"email": "discovery-viewer@sam.local", "password": "viewer-initial-password"},
+        json={"email": "discovery-viewer@sam.local", "password": QA_PASSWORD},
     )
     viewer_auth = {"Authorization": "Bearer " + login.json()["access_token"]}
     assert client.get("/api/v1/exposure/discovery/targets", headers=viewer_auth).status_code == 200
@@ -226,6 +227,7 @@ def test_passive_discovery_persists_candidates_and_promotion(client, auth):
         assert asset is not None
         assert asset.kind == "Website"
         assert asset.classification == "External facing"
+        assert asset.status == "Pending Verification"
         assert asset.source == "certspotter"
         stored_run = session.scalar(
             select(ExternalDiscoveryRun).where(ExternalDiscoveryRun.id == run["id"])

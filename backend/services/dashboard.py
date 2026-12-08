@@ -66,27 +66,29 @@ def prioritize_findings(session: Session, *, entity: str | None = None, limit: i
         epss_value = intel.epss_score if intel else evidence.get("epss")
         epss: float | None = None
         try:
-            parsed_epss = float(epss_value or 0)
+            parsed_epss = float(epss_value) if epss_value is not None else None
             epss_points = (
-                int(min(1.0, max(0.0, parsed_epss)) * 10) if math.isfinite(parsed_epss) else 0
+                int(min(1.0, max(0.0, parsed_epss)) * 10)
+                if parsed_epss is not None and math.isfinite(parsed_epss)
+                else None
             )
-            epss = parsed_epss if epss_value is not None and math.isfinite(parsed_epss) else None
+            epss = parsed_epss if parsed_epss is not None and math.isfinite(parsed_epss) else None
         except (ValueError, TypeError, OverflowError):
             epss = None
-            epss_points = 0
+            epss_points = None
         evidence_kev = evidence.get("kev")
         kev = (
             bool(intel.kev_listed)
             if intel
             else (evidence_kev if isinstance(evidence_kev, bool) else None)
         )
-        kev_points = 10 if kev is True else 0
+        kev_points = 10 if kev is True else (0 if kev is False else None)
         score = (
             SEVERITY_WEIGHTS.get(finding.severity, 0)
             + (20 if asset.classification == "External facing" else 0)
             + (15 if asset.criticality == "Critical" else 0)
-            + kev_points
-            + epss_points
+            + (kev_points or 0)
+            + (epss_points or 0)
             + _age_points(finding.first_seen or finding.created_at)
         )
         row = {column.name: getattr(finding, column.name) for column in Finding.__table__.columns}
@@ -113,6 +115,11 @@ def prioritize_findings(session: Session, *, entity: str | None = None, limit: i
                     "criticalAsset": asset.criticality == "Critical",
                     "kev": kev,
                     "epss": epss,
+                    "epssPoints": epss_points,
+                    "kevPoints": kev_points,
+                    "unknownFactors": [
+                        name for name, value in (("KEV", kev), ("EPSS", epss)) if value is None
+                    ],
                     "threatIntelSource": (
                         "CISA KEV / FIRST EPSS"
                         if intel
@@ -121,6 +128,14 @@ def prioritize_findings(session: Session, *, entity: str | None = None, limit: i
                         )
                     ),
                 },
+                "riskExplanation": (
+                    f"Severity {finding.severity}; "
+                    f"{'external exposure; ' if asset.classification == 'External facing' else ''}"
+                    f"{'critical asset; ' if asset.criticality == 'Critical' else ''}"
+                    f"{('KEV +10; ' if kev is True else 'KEV not listed; ' if kev is False else 'KEV unknown; ')}"
+                    f"{('EPSS +' + str(epss_points) + '; ') if epss_points is not None else 'EPSS unknown; '}"
+                    f"age contribution {_age_points(finding.first_seen or finding.created_at)}"
+                ),
             }
         )
         scored.append(row)
@@ -130,5 +145,5 @@ def prioritize_findings(session: Session, *, entity: str | None = None, limit: i
     return {
         "items": items,
         "sortRule": "riskScore desc, due date asc, finding ID asc",
-        "scoreModel": "Transparent heuristic; not a calibrated probability",
+        "scoreModel": "sam-heuristic-v2: known factors only; missing EPSS/KEV are reported unknown and contribute no points; not a calibrated probability",
     }

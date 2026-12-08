@@ -1,4 +1,5 @@
 import os
+import secrets
 import tempfile
 from itertools import count
 
@@ -7,11 +8,14 @@ _db = tempfile.NamedTemporaryFile(prefix="sam-qa-", suffix=".db", delete=False)
 _db.close()
 _upload_dir = tempfile.mkdtemp(prefix="sam-uploads-")
 _test_client_addresses = count(1)
+QA_PASSWORD = secrets.token_urlsafe(32)
+QA_ROTATED_PASSWORD = secrets.token_urlsafe(32)
+QA_INVALID_PASSWORD = secrets.token_urlsafe(32)
 os.environ["SAM_MODE"] = "qa"
 os.environ["DATABASE_URL"] = "sqlite:///" + _db.name
 os.environ["SAM_ADMIN_EMAIL"] = "admin@sam.local"
-os.environ["SAM_ADMIN_PASSWORD"] = "demo-access"  # noqa: S105 - isolated QA fixture credential
-os.environ["SAM_TOKEN_SECRET"] = "isolated-qa-test-secret-with-more-than-32-chars"  # noqa: S105 - isolated QA fixture secret
+os.environ["SAM_ADMIN_PASSWORD"] = QA_PASSWORD
+os.environ["SAM_TOKEN_SECRET"] = secrets.token_urlsafe(48)
 os.environ["LOAD_SAMPLE_DATA"] = "true"
 os.environ["UPLOAD_DIR"] = _upload_dir
 os.environ["QUALYS_BASE_URL"] = ""
@@ -62,7 +66,7 @@ def client():
 
 @pytest.fixture
 def admin_token(client):
-    r = client.post("/api/auth/login", json={"email": "admin@sam.local", "password": "demo-access"})
+    r = client.post("/api/auth/login", json={"email": "admin@sam.local", "password": QA_PASSWORD})
     assert r.status_code == 200
     return r.json()["access_token"]
 

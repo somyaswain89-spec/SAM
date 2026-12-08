@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import QA_INVALID_PASSWORD, QA_PASSWORD, QA_ROTATED_PASSWORD
 from sqlalchemy import select
 
 from backend.app import app
@@ -12,10 +13,14 @@ from backend.core.security import current_user, hash_password, token_digest
 from backend.core.util import now
 from backend.db.models import (
     Asset,
+    AssetLifecycleEvent,
     AuditEvent,
+    ComplianceControl,
+    ComplianceEvidence,
     ContainmentAction,
     ExceptionRequest,
     ImportJob,
+    LifecycleNotification,
     PasswordResetToken,
     ThreatIntelRecord,
     User,
@@ -25,6 +30,301 @@ from backend.db.models import (
 
 def test_auth_and_asset_paging(client, auth):
     assert client.get("/api/assets").status_code == 401
+
+
+def test_asset_decommission_is_atomic_audited_and_idempotent(client, auth):
+    asset_id = "LIFECYCLE-WEB-01"
+    created = client.post(
+        "/api/v1/assets",
+        json={"id": asset_id, "name": "lifecycle.example.test", "kind": "Website"},
+        headers={**auth, "Idempotency-Key": "lifecycle-asset-create-0001"},
+    )
+    assert created.status_code == 201
+
+    url = f"/api/v1/assets/{asset_id}/lifecycle"
+    headers = {**auth, "Idempotency-Key": "lifecycle-decommission-0001"}
+    body = {"action": "decommission", "reason": "Service retired under approved change"}
+    first = client.post(url, json=body, headers=headers)
+    replay = client.post(url, json=body, headers=headers)
+    assert first.status_code == 201
+    assert replay.status_code == 201
+    assert replay.json() == first.json()
+    assert first.json()["previous_status"] == "Active"
+    assert first.json()["new_status"] == "Retired"
+    assert client.get(f"/api/v1/assets/{asset_id}", headers=auth).json()["status"] == "Retired"
+    assert client.get(url, headers=auth).json() == [first.json()]
+    assert (
+        client.post(
+            url, json=body, headers={**auth, "Idempotency-Key": "lifecycle-again-00001"}
+        ).status_code
+        == 409
+    )
+
+    with SessionLocal() as session:
+        events = session.scalars(
+            select(AssetLifecycleEvent).where(AssetLifecycleEvent.asset_id == asset_id)
+        ).all()
+        assert len(events) == 1
+
+
+def test_application_owner_is_read_only_and_scoped_to_assigned_assets(client, auth):
+    with SessionLocal() as session:
+        owner = User(
+            email="owner-portal@sam.local",
+            password_hash=hash_password(QA_PASSWORD),
+            role="application_owner",
+            active=True,
+            created_at=now(),
+        )
+        session.add(owner)
+        session.flush()
+        owner_id = owner.id
+        session.add_all(
+            [
+                Asset(
+                    id="OWNED-WEB",
+                    name="owned.example.test",
+                    kind="Website",
+                    assigned_owner_user_id=owner_id,
+                    created_at=now(),
+                    updated_at=now(),
+                ),
+                Asset(
+                    id="OTHER-WEB",
+                    name="other.example.test",
+                    kind="Website",
+                    created_at=now(),
+                    updated_at=now(),
+                ),
+            ]
+        )
+        session.commit()
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "owner-portal@sam.local", "password": QA_PASSWORD},
+    )
+    assert login.status_code == 200
+    owner_auth = {"Authorization": "Bearer " + login.json()["access_token"]}
+    dashboard = client.get("/api/v1/owner/dashboard", headers=owner_auth)
+    assert dashboard.status_code == 200
+    assert dashboard.json()["assignedAssetCount"] == 1
+    assert [a["id"] for a in dashboard.json()["assets"]] == ["OWNED-WEB"]
+    assert (
+        client.get("/api/v1/owner/assets/OTHER-WEB/lifecycle", headers=owner_auth).status_code
+        == 404
+    )
+    assert client.get("/api/v1/assets", headers=owner_auth).status_code == 403
+    assert client.get("/api/v1/risk/priorities", headers=owner_auth).status_code == 403
+    assert client.post("/api/v1/owner/dashboard", headers=owner_auth).status_code == 405
+
+
+def test_configured_sla_policy_is_persisted_and_used_for_missing_due_date(client, auth):
+    policy = client.put(
+        "/api/v1/risk/sla-policies/High",
+        json={"remediation_days": 3},
+        headers=auth,
+    )
+    assert policy.status_code == 200
+    assert policy.json()["remediation_days"] == 3
+    assert any(
+        item["severity"] == "High" and item["remediation_days"] == 3
+        for item in client.get("/api/v1/risk/sla-policies", headers=auth).json()["items"]
+    )
+
+    created = client.post(
+        "/api/v1/assets",
+        json={"id": "SLA-POLICY-WEB", "name": "sla.example.test", "kind": "Website"},
+        headers={**auth, "Idempotency-Key": "sla-policy-asset-create-01"},
+    )
+    assert created.status_code == 201
+    finding = client.post(
+        "/api/v1/findings",
+        json={
+            "id": "SLA-POLICY-FINDING",
+            "asset_id": "SLA-POLICY-WEB",
+            "title": "Policy-backed SLA",
+            "severity": "High",
+        },
+        headers={**auth, "Idempotency-Key": "sla-policy-finding-create-01"},
+    )
+    assert finding.status_code == 201
+    forecast = client.get("/api/v1/risk/sla-forecast", headers=auth).json()
+    item = next(x for x in forecast["atRiskNext7Days"] if x["findingId"] == "SLA-POLICY-FINDING")
+    assert item["dueSource"] == "severity policy; calendar days"
+    priorities = client.get("/api/v1/risk/priorities", headers=auth).json()
+    score = next(x for x in priorities["items"] if x["id"] == "SLA-POLICY-FINDING")
+    assert "EPSS" in score["riskFactors"]["unknownFactors"]
+
+
+def test_attack_path_relationship_persists_provenance_and_never_promotes_imported_to_verified(
+    client, auth
+):
+    for asset_id in ("PATH-SOURCE", "PATH-TARGET"):
+        result = client.post(
+            "/api/v1/assets",
+            json={"id": asset_id, "name": f"{asset_id.lower()}.example.test", "kind": "Server"},
+            headers={**auth, "Idempotency-Key": f"path-asset-create-{asset_id}"},
+        )
+        assert result.status_code == 201
+    body = {
+        "from_asset_id": "PATH-SOURCE",
+        "to_asset_id": "PATH-TARGET",
+        "relationship": "connects_to",
+        "provenance": "imported",
+        "confidence": 0.6,
+        "evidence": "Imported CMDB dependency record",
+    }
+    created = client.post("/api/v1/attack-paths/relationships", json=body, headers=auth)
+    assert created.status_code == 201
+    edges = client.get("/api/v1/attack-paths", headers=auth).json()["items"]
+    edge = next(x for x in edges if x["from"]["id"] == "PATH-SOURCE")
+    assert edge["provenance"] == "imported"
+    assert edge["verified"] is False
+    assert edge["evidence"] == body["evidence"]
+    assert (
+        client.post("/api/v1/attack-paths/relationships", json=body, headers=auth).status_code
+        == 409
+    )
+    assert (
+        client.post(
+            "/api/v1/attack-paths/relationships",
+            json={**body, "from_asset_id": "PATH-TARGET", "to_asset_id": "PATH-TARGET"},
+            headers=auth,
+        ).status_code
+        == 422
+    )
+
+
+def test_compliance_controls_evidence_and_summary_are_persisted(client, auth):
+    created = client.post(
+        "/api/v1/compliance/controls",
+        json={"framework": "NIST CSF 2.0", "control_id": "GV.OC-01", "title": "Understand organizational context", "owner": "Security"},
+        headers=auth,
+    )
+    assert created.status_code == 201
+    control_id = created.json()["id"]
+    changed = client.patch(
+        f"/api/v1/compliance/controls/{control_id}", json={"status": "compliant"}, headers=auth
+    )
+    assert changed.status_code == 200
+    evidence = client.post(
+        f"/api/v1/compliance/controls/{control_id}/evidence",
+        json={"reference": "https://evidence.example.test/control-1", "description": "Reviewed policy record"},
+        headers=auth,
+    )
+    assert evidence.status_code == 201
+    listing = client.get("/api/v1/compliance/controls?framework=NIST%20CSF%202.0", headers=auth)
+    assert listing.status_code == 200
+    persisted = next(item for item in listing.json()["items"] if item["id"] == control_id)
+    assert persisted["status"] == "compliant"
+    assert len(persisted["evidence"]) == 1
+    summary = client.get("/api/v1/compliance/controls/summary", headers=auth).json()
+    assert summary["byStatus"]["compliant"] >= 1
+    assert summary["compliancePercent"] is not None
+    with SessionLocal() as session:
+        assert session.get(ComplianceControl, control_id) is not None
+        assert session.scalar(select(ComplianceEvidence).where(ComplianceEvidence.control_id == control_id)) is not None
+
+
+def test_lifecycle_transition_records_delivery_state_for_assigned_owner(client, auth, monkeypatch):
+    import backend.api.lifecycle as lifecycle_api
+
+    monkeypatch.setattr(lifecycle_api, "SMTP_HOST", "")
+    monkeypatch.setattr(lifecycle_api, "SMTP_FROM", "")
+    with SessionLocal() as session:
+        owner = User(
+            email="lifecycle-owner@sam.local",
+            password_hash=hash_password(QA_PASSWORD),
+            role="application_owner",
+            active=True,
+            created_at=now(),
+        )
+        session.add(owner)
+        session.flush()
+        owner_id = owner.id
+        session.add(Asset(id="NOTIFY-ASSET", name="notify.example.test", kind="Website",
+                          assigned_owner_user_id=owner_id, created_at=now(), updated_at=now()))
+        session.commit()
+    result = client.post(
+        "/api/v1/assets/NOTIFY-ASSET/lifecycle",
+        json={"action": "decommission", "reason": "Approved retirement change"},
+        headers={**auth, "Idempotency-Key": "lifecycle-notify-test-0001"},
+    )
+    assert result.status_code == 201
+    notifications = client.get("/api/v1/assets/lifecycle-notifications", headers=auth)
+    record = next(item for item in notifications.json()["items"] if item["asset_id"] == "NOTIFY-ASSET")
+    assert record["status"] == "awaiting_configuration"
+    assert record["recipient"] == "lifecycle-owner@sam.local"
+    with SessionLocal() as session:
+        assert session.get(LifecycleNotification, record["id"]) is not None
+
+
+def test_lifecycle_notification_worker_records_successful_delivery(monkeypatch):
+    from backend.workers import lifecycle_tasks
+
+    with SessionLocal() as session:
+        asset = Asset(id="WORKER-NOTIFY", name="worker.example.test", kind="Server",
+                      created_at=now(), updated_at=now())
+        session.add(asset)
+        event = AssetLifecycleEvent(
+            id="WORKER-EVENT", asset_id=asset.id, action="decommission",
+            previous_status="Active", new_status="Retired", reason="approved",
+            actor_id=None, idempotency_key="worker-notify-event-key", created_at=now(),
+        )
+        session.add(event)
+        notification = LifecycleNotification(
+            id="WORKER-DELIVERY", event_id=event.id, asset_id=asset.id,
+            recipient="owner@example.test", status="queued", created_at=now(),
+        )
+        session.add(notification)
+        session.commit()
+    deliveries = []
+    monkeypatch.setattr(
+        lifecycle_tasks, "send_lifecycle_alert", lambda *args: deliveries.append(args)
+    )
+    result = lifecycle_tasks.deliver_lifecycle_notification.run("WORKER-DELIVERY")
+    assert result == {"status": "sent"}
+    assert len(deliveries) == 1
+    with SessionLocal() as session:
+        record = session.get(LifecycleNotification, "WORKER-DELIVERY")
+        assert record is not None
+        assert record.status == "sent"
+        assert record.attempt_count == 1
+        assert record.sent_at is not None
+
+
+def test_lifecycle_notification_worker_tracks_retry_without_claiming_delivery(monkeypatch):
+    from backend.workers import lifecycle_tasks
+
+    with SessionLocal() as session:
+        asset = Asset(id="WORKER-RETRY", name="retry.example.test", kind="Server",
+                      created_at=now(), updated_at=now())
+        session.add(asset)
+        event = AssetLifecycleEvent(
+            id="WORKER-RETRY-EVENT", asset_id=asset.id, action="onboard",
+            previous_status="Discovered", new_status="Active", reason="approved",
+            actor_id=None, idempotency_key="worker-retry-event-key", created_at=now(),
+        )
+        session.add(event)
+        session.add(LifecycleNotification(
+            id="WORKER-RETRY-DELIVERY", event_id=event.id, asset_id=asset.id,
+            recipient="owner@example.test", status="queued", created_at=now(),
+        ))
+        session.commit()
+    def fail_delivery(*args):
+        raise OSError("SMTP unavailable")
+
+    monkeypatch.setattr(lifecycle_tasks, "send_lifecycle_alert", fail_delivery)
+    with pytest.raises(OSError):
+        lifecycle_tasks.deliver_lifecycle_notification.run("WORKER-RETRY-DELIVERY")
+    with SessionLocal() as session:
+        record = session.get(LifecycleNotification, "WORKER-RETRY-DELIVERY")
+        assert record is not None
+        assert record.status == "queued"
+        assert record.attempt_count == 1
+        assert record.sent_at is None
+        assert record.last_error == "OSError"
 
 
 def test_asset_and_finding_mutations_replay_without_duplicate_audit(client, auth):
@@ -139,7 +439,7 @@ def test_import_job_count_and_rows_are_scoped_to_the_requesting_user(client, aut
         "/api/v1/auth/users",
         json={
             "email": "import-owner@sam.local",
-            "password": "import-owner-password",
+            "password": QA_PASSWORD,
             "role": "analyst",
         },
         headers={**auth, "Idempotency-Key": "qa-create-import-owner-0001"},
@@ -147,7 +447,7 @@ def test_import_job_count_and_rows_are_scoped_to_the_requesting_user(client, aut
     assert created.status_code == 201
     token = client.post(
         "/api/v1/auth/login",
-        json={"email": "import-owner@sam.local", "password": "import-owner-password"},
+        json={"email": "import-owner@sam.local", "password": QA_PASSWORD},
     ).json()["access_token"]
     owner_auth = {"Authorization": "Bearer " + token}
 
@@ -200,7 +500,7 @@ def test_governance_lists_scope_private_requests_to_the_owner(client, auth):
         "/api/v1/auth/users",
         json={
             "email": "governance-owner@sam.local",
-            "password": "governance-owner-password",
+            "password": QA_PASSWORD,
             "role": "analyst",
         },
         headers={**auth, "Idempotency-Key": "qa-create-governance-owner-001"},
@@ -210,7 +510,7 @@ def test_governance_lists_scope_private_requests_to_the_owner(client, auth):
         "/api/v1/auth/login",
         json={
             "email": "governance-owner@sam.local",
-            "password": "governance-owner-password",
+            "password": QA_PASSWORD,
         },
     ).json()["access_token"]
     owner_auth = {"Authorization": "Bearer " + token}
@@ -565,29 +865,29 @@ def test_admin_user_creation_and_server_side_rbac(client, auth):
     create_headers = {**auth, "Idempotency-Key": "qa-create-viewer-account-00001"}
     created = client.post(
         "/api/v1/auth/users",
-        json={"email": "viewer@sam.local", "password": "qa-viewer-password", "role": "viewer"},
+        json={"email": "viewer@sam.local", "password": QA_PASSWORD, "role": "viewer"},
         headers=create_headers,
     )
     assert created.status_code == 201
     replay = client.post(
         "/api/v1/auth/users",
-        json={"email": "viewer@sam.local", "password": "qa-viewer-password", "role": "viewer"},
+        json={"email": "viewer@sam.local", "password": QA_PASSWORD, "role": "viewer"},
         headers=create_headers,
     )
     assert replay.status_code == 201 and replay.json() == created.json()
     changed = client.post(
         "/api/v1/auth/users",
-        json={"email": "different@sam.local", "password": "qa-viewer-password", "role": "viewer"},
+        json={"email": "different@sam.local", "password": QA_PASSWORD, "role": "viewer"},
         headers=create_headers,
     )
     assert changed.status_code == 409
     token = client.post(
-        "/api/v1/auth/login", json={"email": "viewer@sam.local", "password": "qa-viewer-password"}
+        "/api/v1/auth/login", json={"email": "viewer@sam.local", "password": QA_PASSWORD}
     ).json()["access_token"]
     viewer = {"Authorization": "Bearer " + token}
     forbidden = client.post(
         "/api/v1/auth/users",
-        json={"email": "other@sam.local", "password": "qa-other-password", "role": "admin"},
+        json={"email": "other@sam.local", "password": QA_PASSWORD, "role": "admin"},
         headers={**viewer, "Idempotency-Key": "qa-forbidden-user-create-00001"},
     )
     assert forbidden.status_code == 403
@@ -622,7 +922,7 @@ def test_admin_user_access_management_lists_replays_and_revokes_sessions(client,
         "/api/v1/auth/users",
         json={
             "email": "managed@sam.local",
-            "password": "managed-account-password",
+            "password": QA_PASSWORD,
             "role": "viewer",
         },
         headers={**auth, "Idempotency-Key": "qa-create-managed-account-00001"},
@@ -630,7 +930,7 @@ def test_admin_user_access_management_lists_replays_and_revokes_sessions(client,
     assert created.status_code == 201
     login = client.post(
         "/api/v1/auth/login",
-        json={"email": "managed@sam.local", "password": "managed-account-password"},
+        json={"email": "managed@sam.local", "password": QA_PASSWORD},
     )
     assert login.status_code == 200
     managed_token = login.json()["access_token"]
@@ -657,7 +957,7 @@ def test_admin_user_access_management_lists_replays_and_revokes_sessions(client,
     assert (
         client.post(
             "/api/v1/auth/login",
-            json={"email": "managed@sam.local", "password": "managed-account-password"},
+            json={"email": "managed@sam.local", "password": QA_PASSWORD},
         ).status_code
         == 401
     )
@@ -681,7 +981,7 @@ def test_admin_user_access_management_lists_replays_and_revokes_sessions(client,
     assert reactivated.json()["active"] is True
     reactivated_login = client.post(
         "/api/v1/auth/login",
-        json={"email": "managed@sam.local", "password": "managed-account-password"},
+        json={"email": "managed@sam.local", "password": QA_PASSWORD},
     )
     assert reactivated_login.status_code == 200
     role_token = reactivated_login.json()["access_token"]
@@ -711,7 +1011,7 @@ def test_admin_user_access_management_lists_replays_and_revokes_sessions(client,
     )
     updated_login = client.post(
         "/api/v1/auth/login",
-        json={"email": "managed@sam.local", "password": "managed-account-password"},
+        json={"email": "managed@sam.local", "password": QA_PASSWORD},
     )
     assert updated_login.status_code == 200
     assert updated_login.json()["user"]["role"] == "analyst"
@@ -733,7 +1033,7 @@ def test_admin_user_access_management_lists_replays_and_revokes_sessions(client,
 
 def test_refresh_rotation_csrf_and_logout(client):
     login = client.post(
-        "/api/v1/auth/login", json={"email": "admin@sam.local", "password": "demo-access"}
+        "/api/v1/auth/login", json={"email": "admin@sam.local", "password": QA_PASSWORD}
     )
     assert login.status_code == 200
     assert "httponly" in login.headers.get("set-cookie", "").lower()
@@ -755,7 +1055,7 @@ def test_refresh_rotation_csrf_and_logout(client):
 
 def test_refresh_token_reuse_revokes_the_session_family(client):
     login = client.post(
-        "/api/v1/auth/login", json={"email": "admin@sam.local", "password": "demo-access"}
+        "/api/v1/auth/login", json={"email": "admin@sam.local", "password": QA_PASSWORD}
     )
     first_refresh = login.cookies["sam_refresh"]
     csrf = login.cookies["sam_csrf"]
@@ -777,11 +1077,11 @@ def test_failed_login_attempts_persist_and_lock_the_account(client):
     for _ in range(5):
         response = client.post(
             "/api/v1/auth/login",
-            json={"email": "admin@sam.local", "password": "incorrect-password"},
+            json={"email": "admin@sam.local", "password": QA_INVALID_PASSWORD},
         )
         assert response.status_code == 401
     locked = client.post(
-        "/api/v1/auth/login", json={"email": "admin@sam.local", "password": "demo-access"}
+        "/api/v1/auth/login", json={"email": "admin@sam.local", "password": QA_PASSWORD}
     )
     assert locked.status_code == 401
     with SessionLocal() as session:
@@ -808,14 +1108,14 @@ def test_containment_requires_independent_approval_and_never_claims_execution(cl
         "/api/v1/auth/users",
         json={
             "email": "reviewer@sam.local",
-            "password": "reviewer-password-2026",
+            "password": QA_PASSWORD,
             "role": "security_admin",
         },
         headers={**auth, "Idempotency-Key": "qa-create-reviewer-account-0001"},
     )
     token = client.post(
         "/api/v1/auth/login",
-        json={"email": "reviewer@sam.local", "password": "reviewer-password-2026"},
+        json={"email": "reviewer@sam.local", "password": QA_PASSWORD},
     ).json()["access_token"]
     approval_body = {"decision": "Approve", "note": "Approved pending configured connector"}
     reviewer_headers = {
@@ -852,7 +1152,7 @@ def test_exception_review_is_idempotent_and_separate_from_the_requester(client, 
         "/api/v1/auth/users",
         json={
             "email": "exception-requester@sam.local",
-            "password": "exception-requester-password",
+            "password": QA_PASSWORD,
             "role": "analyst",
         },
         headers={**auth, "Idempotency-Key": "qa-create-exception-requester-1"},
@@ -862,7 +1162,7 @@ def test_exception_review_is_idempotent_and_separate_from_the_requester(client, 
         "/api/v1/auth/login",
         json={
             "email": "exception-requester@sam.local",
-            "password": "exception-requester-password",
+            "password": QA_PASSWORD,
         },
     ).json()["access_token"]
     requester_headers = {
@@ -950,7 +1250,7 @@ def test_workflow_idempotency_replays_and_releases_key_after_validation_failure(
 
 def test_password_reset_requires_delivery_config_and_revokes_sessions(client):
     old = client.post(
-        "/api/v1/auth/login", json={"email": "admin@sam.local", "password": "demo-access"}
+        "/api/v1/auth/login", json={"email": "admin@sam.local", "password": QA_PASSWORD}
     ).json()["access_token"]
     assert (
         client.post(
@@ -973,7 +1273,7 @@ def test_password_reset_requires_delivery_config_and_revokes_sessions(client):
         session.commit()
     changed = client.post(
         "/api/v1/auth/password-reset/confirm",
-        json={"token": reset, "new_password": "new-admin-password-2026"},
+        json={"token": reset, "new_password": QA_ROTATED_PASSWORD},
     )
     assert changed.status_code == 200
     assert (
@@ -982,14 +1282,14 @@ def test_password_reset_requires_delivery_config_and_revokes_sessions(client):
     assert (
         client.post(
             "/api/v1/auth/login",
-            json={"email": "admin@sam.local", "password": "new-admin-password-2026"},
+            json={"email": "admin@sam.local", "password": QA_ROTATED_PASSWORD},
         ).status_code
         == 200
     )
     with SessionLocal() as session:
         user = session.scalar(select(User).where(User.email == "admin@sam.local"))
         assert user is not None
-        user.password_hash = hash_password("demo-access")
+        user.password_hash = hash_password(QA_PASSWORD)
         user.failed_login_count = 0
         user.locked_until = None
         session.commit()

@@ -63,6 +63,7 @@ def create_asset(session: Session, body, actor: dict) -> dict:
         kind=body.kind,
         classification=body.classification,
         owner=body.owner,
+        assigned_owner_user_id=body.assigned_owner_user_id,
         environment=body.environment,
         criticality=body.criticality,
         compliance=body.compliance,

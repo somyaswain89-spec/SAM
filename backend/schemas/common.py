@@ -45,10 +45,20 @@ class AssetRead(BaseModel):
     kind: AssetType
     classification: Exposure
     owner: str
+    assigned_owner_user_id: int | None = None
     environment: str
     criticality: Literal["Critical", "High", "Medium", "Low"]
     compliance: int | None = Field(None, ge=0, le=100)
-    status: Literal["Active", "Quarantined", "Retired"]
+    status: Literal[
+        "Discovered",
+        "Pending Verification",
+        "Verified",
+        "Monitored",
+        "Active",
+        "Quarantined",
+        "Retired",
+        "Rejected",
+    ]
     waf: str | None = None
     source: str
     source_id: str | None = None
@@ -75,7 +85,9 @@ class PasswordResetConfirm(BaseModel):
 class CreateUser(BaseModel):
     email: str = Field(min_length=5, max_length=320, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
     password: str = Field(min_length=12, max_length=256)
-    role: Literal["admin", "security_admin", "analyst", "auditor", "viewer"] = "analyst"
+    role: Literal[
+        "admin", "security_admin", "analyst", "auditor", "viewer", "application_owner"
+    ] = "analyst"
 
 
 class AssetCreate(BaseModel):
@@ -84,6 +96,7 @@ class AssetCreate(BaseModel):
     kind: AssetType
     classification: Exposure = "Unknown"
     owner: str = ""
+    assigned_owner_user_id: int | None = None
     environment: str = "Unknown"
     criticality: Literal["Critical", "High", "Medium", "Low"] = "Medium"
     compliance: int | None = Field(None, ge=0, le=100)
@@ -95,11 +108,23 @@ class AssetUpdate(BaseModel):
     name: str | None = None
     classification: Exposure | None = None
     owner: str | None = None
+    assigned_owner_user_id: int | None = None
     environment: str | None = None
     criticality: Literal["Critical", "High", "Medium", "Low"] | None = None
     compliance: int | None = Field(None, ge=0, le=100)
     # Quarantine is a provider-confirmed containment state, not a generic asset edit.
-    status: Literal["Active", "Retired"] | None = None
+    status: (
+        Literal[
+            "Discovered",
+            "Pending Verification",
+            "Verified",
+            "Monitored",
+            "Active",
+            "Retired",
+            "Rejected",
+        ]
+        | None
+    ) = None
     waf: str | None = None
     attributes: dict | None = None
 

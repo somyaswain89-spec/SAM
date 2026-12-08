@@ -14,6 +14,7 @@ celery_app = Celery(
         "backend.workers.external_discovery_tasks",
         "backend.workers.discovery_schedule",
         "backend.workers.threat_intel_tasks",
+        "backend.workers.lifecycle_tasks",
     ],
 )
 celery_app.conf.update(

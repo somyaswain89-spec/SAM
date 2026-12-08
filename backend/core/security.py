@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session as DatabaseSession
 
@@ -77,6 +77,7 @@ def issue_token(user: dict) -> str:
 
 
 def current_user(
+    request: Request,
     auth: HTTPAuthorizationCredentials | None = Depends(bearer),
     session: DatabaseSession = Depends(get_db),
 ):
@@ -108,7 +109,18 @@ def current_user(
             detail="Session expired or account disabled",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return {"id": user.id, "email": user.email, "role": user.role, "active": user.active}
+    result = {"id": user.id, "email": user.email, "role": user.role, "active": user.active}
+    if user.role == "application_owner":
+        path = request.url.path
+        allowed_read = request.method == "GET" and path.startswith("/api/v1/owner/")
+        allowed_identity = request.method == "GET" and path in {"/api/v1/auth/me", "/api/auth/me"}
+        allowed_logout = request.method == "POST" and path in {
+            "/api/v1/auth/logout",
+            "/api/auth/logout",
+        }
+        if not (allowed_read or allowed_identity or allowed_logout):
+            raise HTTPException(status_code=403, detail="Application Owner access is read-only")
+    return result
 
 
 def require_roles(*roles: str):
