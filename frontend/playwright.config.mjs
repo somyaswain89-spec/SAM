@@ -1,9 +1,23 @@
 import { defineConfig } from '@playwright/test';
+import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const databasePath = join(tmpdir(), `sam-playwright-${process.pid}.db`);
 const uploadPath = join(tmpdir(), `sam-playwright-uploads-${process.pid}`);
+const credentials = {
+  admin: process.env.SAM_ADMIN_PASSWORD ?? randomBytes(32).toString('base64url'),
+  token: process.env.SAM_TOKEN_SECRET ?? randomBytes(48).toString('base64url'),
+  governance: randomBytes(32).toString('base64url'),
+  temporaryUser: randomBytes(32).toString('base64url'),
+  reset: randomBytes(32).toString('base64url'),
+  mismatch: randomBytes(32).toString('base64url'),
+};
+process.env.SAM_ADMIN_PASSWORD = credentials.admin;
+process.env.SAM_E2E_GOVERNANCE_PASSWORD = credentials.governance;
+process.env.SAM_E2E_TEMPORARY_PASSWORD = credentials.temporaryUser;
+process.env.SAM_E2E_RESET_PASSWORD = credentials.reset;
+process.env.SAM_E2E_MISMATCH_PASSWORD = credentials.mismatch;
 
 export default defineConfig({
   testDir: './e2e',
@@ -29,8 +43,8 @@ export default defineConfig({
         SAM_MODE: 'qa',
         DATABASE_URL: `sqlite:///${databasePath}`,
         SAM_ADMIN_EMAIL: 'admin@sam.local',
-        SAM_ADMIN_PASSWORD: 'demo-access',
-        SAM_TOKEN_SECRET: 'sam-playwright-test-secret-with-at-least-32-characters',
+        SAM_ADMIN_PASSWORD: credentials.admin,
+        SAM_TOKEN_SECRET: credentials.token,
         LOAD_SAMPLE_DATA: 'true',
         COOKIE_SECURE: 'false',
         CORS_ORIGINS: 'http://127.0.0.1:5173',
