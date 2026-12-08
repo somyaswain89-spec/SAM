@@ -41,7 +41,7 @@ uv run uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
 
 For a single-process local QA session without Redis, set `CELERY_TASK_ALWAYS_EAGER=true` while `APP_ENV=development`; this runs the actual Celery task functions inline so CSV/XLSX import and export flows can be exercised. Keep this setting disabled in shared QA and production, where tasks must run through the Redis-backed worker service.
 
-The API docs are at `/api/v1/docs` outside production. Sample data is never loaded unless `LOAD_SAMPLE_DATA=true` is explicitly set in a development/QA environment. The lightweight `scripts/run-local-qa.sh` launcher bootstraps `admin@sam.local` / `demo-access` in its ignored local SQLite database when that database has no users. This is a local-only QA credential; override it with `SAM_ADMIN_EMAIL` and `SAM_ADMIN_PASSWORD` before starting if needed. Docker Compose uses the bootstrap credentials configured in `.env` instead.
+The API docs are at `/api/v1/docs` outside production. Sample data is never loaded unless `LOAD_SAMPLE_DATA=true` is explicitly set in a development/QA environment. The lightweight `scripts/run-local-qa.sh` launcher generates an unguessable local administrator password on first run, saves it in the ignored `.sam-local` directory, and prints it for that session. It resets the local QA admin password to that private value when restarted. Docker Compose uses the bootstrap credentials configured in `.env` instead.
 
 ## Verify changes
 
