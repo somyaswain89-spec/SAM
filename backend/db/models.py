@@ -101,7 +101,9 @@ class LifecycleNotification(Base):
     event_id: Mapped[str] = mapped_column(
         ForeignKey("asset_lifecycle_events.id", ondelete="CASCADE"), nullable=False
     )
-    asset_id: Mapped[str] = mapped_column(ForeignKey("assets.id", ondelete="RESTRICT"), nullable=False)
+    asset_id: Mapped[str] = mapped_column(
+        ForeignKey("assets.id", ondelete="RESTRICT"), nullable=False
+    )
     recipient: Mapped[str | None] = mapped_column(String(320), nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     attempt_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
@@ -160,7 +162,9 @@ class ComplianceControl(Base):
     control_id: Mapped[str] = mapped_column(String(120), nullable=False)
     title: Mapped[str] = mapped_column(String(500), nullable=False)
     owner: Mapped[str] = mapped_column(String(320), default="", server_default="")
-    status: Mapped[str] = mapped_column(String(24), default="not_assessed", server_default="not_assessed")
+    status: Mapped[str] = mapped_column(
+        String(24), default="not_assessed", server_default="not_assessed"
+    )
     updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[str] = mapped_column(String(40), nullable=False)
     updated_at: Mapped[str] = mapped_column(String(40), nullable=False)

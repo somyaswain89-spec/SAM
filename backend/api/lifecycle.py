@@ -70,9 +70,17 @@ def transition_asset(
     asset.status = target
     asset.updated_at = now
     session.add(event)
-    assigned_owner = session.get(User, asset.assigned_owner_user_id) if asset.assigned_owner_user_id else None
+    assigned_owner = (
+        session.get(User, asset.assigned_owner_user_id) if asset.assigned_owner_user_id else None
+    )
     recipient = assigned_owner.email if assigned_owner and assigned_owner.active else None
-    delivery_status = "no_recipient" if not recipient else "queued" if SMTP_HOST and SMTP_FROM else "awaiting_configuration"
+    delivery_status = (
+        "no_recipient"
+        if not recipient
+        else "queued"
+        if SMTP_HOST and SMTP_FROM
+        else "awaiting_configuration"
+    )
     notification = LifecycleNotification(
         id=secrets.token_urlsafe(18),
         event_id=event.id,

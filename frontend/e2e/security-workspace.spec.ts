@@ -26,7 +26,7 @@ test('login, create persisted inventory, and record a finding workflow', async (
   await assetForm.getByLabel('Name or hostname').fill(assetName);
   await assetForm.getByLabel('Type').selectOption('Website');
   await assetForm.getByLabel('Classification').selectOption('External facing');
-  await assetForm.getByLabel('Owner').fill('E2E Verification');
+  await assetForm.getByLabel('Owner', { exact: true }).fill('E2E Verification');
   await assetForm.getByLabel('Environment').fill('QA');
   await assetForm.getByLabel('Criticality').selectOption('High');
   await page.getByRole('button', { name: 'Save asset' }).click();

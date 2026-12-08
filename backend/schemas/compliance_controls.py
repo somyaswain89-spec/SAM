@@ -5,9 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 Framework = Literal[
     "NIST CSF 2.0", "NIST SP 800-53", "ISO/IEC 27001:2022", "CIS Controls v8", "SOC 2"
 ]
-ControlStatus = Literal[
-    "not_assessed", "compliant", "partial", "non_compliant", "not_applicable"
-]
+ControlStatus = Literal["not_assessed", "compliant", "partial", "non_compliant", "not_applicable"]
 
 
 class ComplianceControlCreate(BaseModel):

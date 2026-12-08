@@ -1,4 +1,5 @@
 import json
+import secrets
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -199,7 +200,12 @@ def test_attack_path_relationship_persists_provenance_and_never_promotes_importe
 def test_compliance_controls_evidence_and_summary_are_persisted(client, auth):
     created = client.post(
         "/api/v1/compliance/controls",
-        json={"framework": "NIST CSF 2.0", "control_id": "GV.OC-01", "title": "Understand organizational context", "owner": "Security"},
+        json={
+            "framework": "NIST CSF 2.0",
+            "control_id": "GV.OC-01",
+            "title": "Understand organizational context",
+            "owner": "Security",
+        },
         headers=auth,
     )
     assert created.status_code == 201
@@ -210,7 +216,10 @@ def test_compliance_controls_evidence_and_summary_are_persisted(client, auth):
     assert changed.status_code == 200
     evidence = client.post(
         f"/api/v1/compliance/controls/{control_id}/evidence",
-        json={"reference": "https://evidence.example.test/control-1", "description": "Reviewed policy record"},
+        json={
+            "reference": "https://evidence.example.test/control-1",
+            "description": "Reviewed policy record",
+        },
         headers=auth,
     )
     assert evidence.status_code == 201
@@ -224,7 +233,12 @@ def test_compliance_controls_evidence_and_summary_are_persisted(client, auth):
     assert summary["compliancePercent"] is not None
     with SessionLocal() as session:
         assert session.get(ComplianceControl, control_id) is not None
-        assert session.scalar(select(ComplianceEvidence).where(ComplianceEvidence.control_id == control_id)) is not None
+        assert (
+            session.scalar(
+                select(ComplianceEvidence).where(ComplianceEvidence.control_id == control_id)
+            )
+            is not None
+        )
 
 
 def test_lifecycle_transition_records_delivery_state_for_assigned_owner(client, auth, monkeypatch):
@@ -243,8 +257,16 @@ def test_lifecycle_transition_records_delivery_state_for_assigned_owner(client, 
         session.add(owner)
         session.flush()
         owner_id = owner.id
-        session.add(Asset(id="NOTIFY-ASSET", name="notify.example.test", kind="Website",
-                          assigned_owner_user_id=owner_id, created_at=now(), updated_at=now()))
+        session.add(
+            Asset(
+                id="NOTIFY-ASSET",
+                name="notify.example.test",
+                kind="Website",
+                assigned_owner_user_id=owner_id,
+                created_at=now(),
+                updated_at=now(),
+            )
+        )
         session.commit()
     result = client.post(
         "/api/v1/assets/NOTIFY-ASSET/lifecycle",
@@ -253,7 +275,9 @@ def test_lifecycle_transition_records_delivery_state_for_assigned_owner(client, 
     )
     assert result.status_code == 201
     notifications = client.get("/api/v1/assets/lifecycle-notifications", headers=auth)
-    record = next(item for item in notifications.json()["items"] if item["asset_id"] == "NOTIFY-ASSET")
+    record = next(
+        item for item in notifications.json()["items"] if item["asset_id"] == "NOTIFY-ASSET"
+    )
     assert record["status"] == "awaiting_configuration"
     assert record["recipient"] == "lifecycle-owner@sam.local"
     with SessionLocal() as session:
@@ -264,18 +288,33 @@ def test_lifecycle_notification_worker_records_successful_delivery(monkeypatch):
     from backend.workers import lifecycle_tasks
 
     with SessionLocal() as session:
-        asset = Asset(id="WORKER-NOTIFY", name="worker.example.test", kind="Server",
-                      created_at=now(), updated_at=now())
+        asset = Asset(
+            id="WORKER-NOTIFY",
+            name="worker.example.test",
+            kind="Server",
+            created_at=now(),
+            updated_at=now(),
+        )
         session.add(asset)
         event = AssetLifecycleEvent(
-            id="WORKER-EVENT", asset_id=asset.id, action="decommission",
-            previous_status="Active", new_status="Retired", reason="approved",
-            actor_id=None, idempotency_key="worker-notify-event-key", created_at=now(),
+            id="WORKER-EVENT",
+            asset_id=asset.id,
+            action="decommission",
+            previous_status="Active",
+            new_status="Retired",
+            reason="approved",
+            actor_id=None,
+            idempotency_key="worker-notify-event-key",
+            created_at=now(),
         )
         session.add(event)
         notification = LifecycleNotification(
-            id="WORKER-DELIVERY", event_id=event.id, asset_id=asset.id,
-            recipient="owner@example.test", status="queued", created_at=now(),
+            id="WORKER-DELIVERY",
+            event_id=event.id,
+            asset_id=asset.id,
+            recipient="owner@example.test",
+            status="queued",
+            created_at=now(),
         )
         session.add(notification)
         session.commit()
@@ -298,20 +337,38 @@ def test_lifecycle_notification_worker_tracks_retry_without_claiming_delivery(mo
     from backend.workers import lifecycle_tasks
 
     with SessionLocal() as session:
-        asset = Asset(id="WORKER-RETRY", name="retry.example.test", kind="Server",
-                      created_at=now(), updated_at=now())
+        asset = Asset(
+            id="WORKER-RETRY",
+            name="retry.example.test",
+            kind="Server",
+            created_at=now(),
+            updated_at=now(),
+        )
         session.add(asset)
         event = AssetLifecycleEvent(
-            id="WORKER-RETRY-EVENT", asset_id=asset.id, action="onboard",
-            previous_status="Discovered", new_status="Active", reason="approved",
-            actor_id=None, idempotency_key="worker-retry-event-key", created_at=now(),
+            id="WORKER-RETRY-EVENT",
+            asset_id=asset.id,
+            action="onboard",
+            previous_status="Discovered",
+            new_status="Active",
+            reason="approved",
+            actor_id=None,
+            idempotency_key="worker-retry-event-key",
+            created_at=now(),
         )
         session.add(event)
-        session.add(LifecycleNotification(
-            id="WORKER-RETRY-DELIVERY", event_id=event.id, asset_id=asset.id,
-            recipient="owner@example.test", status="queued", created_at=now(),
-        ))
+        session.add(
+            LifecycleNotification(
+                id="WORKER-RETRY-DELIVERY",
+                event_id=event.id,
+                asset_id=asset.id,
+                recipient="owner@example.test",
+                status="queued",
+                created_at=now(),
+            )
+        )
         session.commit()
+
     def fail_delivery(*args):
         raise OSError("SMTP unavailable")
 
@@ -1258,7 +1315,7 @@ def test_password_reset_requires_delivery_config_and_revokes_sessions(client):
         ).status_code
         == 503
     )
-    reset = "qa-one-time-reset-token-value-2026"
+    reset = secrets.token_urlsafe(32)
     with SessionLocal() as session:
         user = session.scalar(select(User).where(User.email == "admin@sam.local"))
         assert user is not None

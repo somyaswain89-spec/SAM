@@ -14,7 +14,11 @@ logger = get_task_logger(__name__)
 def deliver_lifecycle_notification(self, notification_id: str) -> dict[str, str]:
     with SessionLocal() as session:
         notification = session.get(LifecycleNotification, notification_id)
-        if notification is None or notification.status in {"sent", "no_recipient", "awaiting_configuration"}:
+        if notification is None or notification.status in {
+            "sent",
+            "no_recipient",
+            "awaiting_configuration",
+        }:
             return {"status": "skipped"}
         event = session.get(AssetLifecycleEvent, notification.event_id)
         asset = session.get(Asset, notification.asset_id)

@@ -25,11 +25,16 @@ def upgrade() -> None:
         sa.Column("updated_by", sa.Integer(), nullable=True),
         sa.Column("created_at", sa.String(40), nullable=False),
         sa.Column("updated_at", sa.String(40), nullable=False),
-        sa.CheckConstraint("status IN ('not_assessed','compliant','partial','non_compliant','not_applicable')", name="ck_compliance_control_status"),
+        sa.CheckConstraint(
+            "status IN ('not_assessed','compliant','partial','non_compliant','not_applicable')",
+            name="ck_compliance_control_status",
+        ),
         sa.ForeignKeyConstraint(["updated_by"], ["users.id"], ondelete="SET NULL"),
         sa.UniqueConstraint("framework", "control_id", name="uq_compliance_framework_control"),
     )
-    op.create_index("ix_compliance_framework_status", "compliance_controls", ["framework", "status"])
+    op.create_index(
+        "ix_compliance_framework_status", "compliance_controls", ["framework", "status"]
+    )
     op.create_table(
         "compliance_evidence",
         sa.Column("id", sa.String(80), primary_key=True),
@@ -42,7 +47,11 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["control_id"], ["compliance_controls.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["recorded_by"], ["users.id"], ondelete="SET NULL"),
     )
-    op.create_index("ix_compliance_evidence_control_created", "compliance_evidence", ["control_id", "created_at"])
+    op.create_index(
+        "ix_compliance_evidence_control_created",
+        "compliance_evidence",
+        ["control_id", "created_at"],
+    )
 
 
 def downgrade() -> None:
