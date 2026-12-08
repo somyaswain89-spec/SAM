@@ -1,10 +1,16 @@
 import { expect, test } from '@playwright/test';
 
+const adminPassword = process.env.SAM_ADMIN_PASSWORD!;
+const governancePassword = process.env.SAM_E2E_GOVERNANCE_PASSWORD!;
+const temporaryUserPassword = process.env.SAM_E2E_TEMPORARY_PASSWORD!;
+const resetPassword = process.env.SAM_E2E_RESET_PASSWORD!;
+const mismatchPassword = process.env.SAM_E2E_MISMATCH_PASSWORD!;
+
 test('login, create persisted inventory, and record a finding workflow', async ({ page }) => {
   await page.goto('/');
   await expect(page).toHaveURL(/\/login$/);
   await page.getByLabel('Email address').fill('admin@sam.local');
-  await page.getByLabel('Password').fill('demo-access');
+  await page.getByLabel('Password').fill(adminPassword);
   await page.getByRole('button', { name: 'Sign in' }).click();
 
   await expect(page).toHaveURL('/');
@@ -85,7 +91,7 @@ test('login, create persisted inventory, and record a finding workflow', async (
 test('requester and independent approver complete a persisted governance exception', async ({ page }) => {
   await page.goto('/');
   await page.getByLabel('Email address').fill('admin@sam.local');
-  await page.getByLabel('Password').fill('demo-access');
+  await page.getByLabel('Password').fill(adminPassword);
   const adminLoginResponse = page.waitForResponse((response) =>
     response.url().endsWith('/api/v1/auth/login') && response.request().method() === 'POST',
   );
@@ -93,13 +99,13 @@ test('requester and independent approver complete a persisted governance excepti
   const adminSession = await (await adminLoginResponse).json() as { access_token: string };
   const createdUser = await page.request.post('http://127.0.0.1:5173/api/v1/auth/users', {
     headers: { Authorization: `Bearer ${adminSession.access_token}`, 'Idempotency-Key': 'e2e-governance-user-create-0001' },
-    data: { email: 'governance-e2e@sam.local', password: 'governance-e2e-password', role: 'analyst' },
+    data: { email: 'governance-e2e@sam.local', password: governancePassword, role: 'analyst' },
   });
   expect(createdUser.status()).toBe(201);
 
   await page.getByRole('button', { name: 'Sign out' }).click();
   await page.getByLabel('Email address').fill('governance-e2e@sam.local');
-  await page.getByLabel('Password').fill('governance-e2e-password');
+  await page.getByLabel('Password').fill(governancePassword);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByRole('heading', { name: 'Security overview' })).toBeVisible();
   await page.getByRole('link', { name: 'Governance' }).click();
@@ -116,7 +122,7 @@ test('requester and independent approver complete a persisted governance excepti
 
   await page.getByRole('button', { name: 'Sign out' }).click();
   await page.getByLabel('Email address').fill('admin@sam.local');
-  await page.getByLabel('Password').fill('demo-access');
+  await page.getByLabel('Password').fill(adminPassword);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.getByRole('link', { name: 'Governance' }).click();
   const approvalCard = page.locator('.request-card').filter({ hasText: exceptionId! });
@@ -130,7 +136,7 @@ test('requester and independent approver complete a persisted governance excepti
 test('local QA processes real asset import and export tasks and answers rescan guidance', async ({ page }) => {
   await page.goto('/login');
   await page.getByLabel('Email address').fill('admin@sam.local');
-  await page.getByLabel('Password').fill('demo-access');
+  await page.getByLabel('Password').fill(adminPassword);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.getByRole('link', { name: 'Asset inventory' }).click();
 
@@ -190,11 +196,11 @@ test('password reset UI validates the one-time flow and reports unavailable emai
 
   await page.goto('/reset-password?token=short-invalid-token');
   await expect(page.getByRole('heading', { name: 'Set a new password' })).toBeVisible();
-  await page.getByLabel('New password', { exact: true }).fill('a-new-password-long-enough');
-  await page.getByLabel('Confirm new password').fill('a-different-password-long-enough');
+  await page.getByLabel('New password', { exact: true }).fill(resetPassword);
+  await page.getByLabel('Confirm new password').fill(mismatchPassword);
   await page.getByRole('button', { name: 'Update password' }).click();
   await expect(page.getByText('Passwords do not match')).toBeVisible();
-  await page.getByLabel('Confirm new password').fill('a-new-password-long-enough');
+  await page.getByLabel('Confirm new password').fill(resetPassword);
   await page.getByRole('button', { name: 'Update password' }).click();
   await expect(page.getByRole('alert')).toContainText('Request validation failed');
 });
@@ -202,14 +208,14 @@ test('password reset UI validates the one-time flow and reports unavailable emai
 test('administrator can create, deactivate, and restore a user account', async ({ page }) => {
   await page.goto('/login');
   await page.getByLabel('Email address').fill('admin@sam.local');
-  await page.getByLabel('Password').fill('demo-access');
+  await page.getByLabel('Password').fill(adminPassword);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.getByRole('link', { name: 'User administration' }).click();
   await expect(page.getByRole('heading', { name: 'User administration' })).toBeVisible();
 
   const email = `account-${Date.now()}@sam.local`;
   await page.getByLabel('Work email').fill(email);
-  await page.getByLabel('Temporary password').fill('temporary-account-password-2026');
+  await page.getByLabel('Temporary password').fill(temporaryUserPassword);
   await page.getByRole('combobox', { name: 'Role', exact: true }).selectOption('viewer');
   await page.getByRole('button', { name: 'Create account' }).click();
   await expect(page.getByRole('row').filter({ hasText: email }).getByLabel(`Role for ${email}`)).toHaveValue('viewer');
@@ -228,7 +234,7 @@ test('administrator can create, deactivate, and restore a user account', async (
 test('attack surface records an authorized domain and clearly blocks unconfigured discovery', async ({ page }) => {
   await page.goto('/login');
   await page.getByLabel('Email address').fill('admin@sam.local');
-  await page.getByLabel('Password').fill('demo-access');
+  await page.getByLabel('Password').fill(adminPassword);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.getByRole('link', { name: 'Attack surface' }).click();
   await expect(page.getByRole('heading', { name: 'Attack surface' })).toBeVisible();
