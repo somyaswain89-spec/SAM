@@ -44,24 +44,26 @@ SAM remains the existing React/TypeScript and Vite frontend with FastAPI, Pydant
 
 ## Verification evidence
 
-Executed on the current working tree:
+Executed on the current working tree and confirmed on the published code commit:
 
-- `.venv/bin/python -m pytest backend/tests -q` — **81 passed**.
-- `.venv/bin/python -m ruff check backend` — passed.
-- `.venv/bin/python -m mypy backend` — passed, 146 source files.
-- `frontend/node_modules/.bin/tsc --noEmit` — passed.
-- `frontend/node_modules/.bin/eslint src` — passed.
+- `.venv/bin/pytest -q backend/tests` — **82 passed** locally.
+- `.venv/bin/ruff check backend` and `.venv/bin/ruff format --check backend` — passed.
+- `.venv/bin/mypy backend` — passed, 147 source files.
+- `frontend/node_modules/.bin/tsc --noEmit -p frontend/tsconfig.json` — passed.
+- `frontend/node_modules/.bin/eslint frontend/src frontend/e2e` — passed.
+- Isolated Playwright E2E suite — **7 passed** against the current frontend bundle, disposable SQLite database and a same-origin API proxy.
 - `git diff --check` — passed.
 - Alembic applied through `6c2a9f47e1b0` to the local QA database.
 - `./scripts/run-local-qa.sh` — local app became ready at `http://127.0.0.1:8000`; frontend bundle is served by FastAPI because the installed Vite/Rollup native module cannot load under the available macOS Node runtime.
 - All five QA roles authenticated successfully. The readiness endpoint, OpenAPI, dashboard, risk priorities and assessment history, risk policy, SLA history, attack surface, external discovery, attack paths, compliance, lifecycle notification center and frontend routes returned successful responses. Application Owner dashboard/inventory returned 200; the owner was denied platform-wide asset inventory with HTTP 403.
 - QA credentials are generated locally and stored outside Git with mode `0600` at `.sam-local/role-credentials.json`. No password is recorded in this report.
+- GitHub Actions run [48382772406](https://github.com/somyaswain89-spec/SAM/actions/runs/48382772406) for code commit `2e63c959b2513b9430962d4ca6f056f3f7cca8f0` — backend, frontend, E2E and container jobs all passed.
 
 ### Checks blocked by this environment
 
 - Vitest did not start: macOS rejected `frontend/node_modules/@rollup/rollup-darwin-arm64/rollup.darwin-arm64.node` because its code signature Team ID does not match the bundled Node process. This is a local toolchain failure, not a reported passing frontend test run.
-- Playwright E2E was not run. The checked-in Playwright configuration expects `uv`, npm and Vite dev servers; npm/uv are unavailable here and Vite fails on the same native Rollup module. The esbuild fallback confirms the source bundles, but is not an E2E substitute.
-- Docker, PostgreSQL and Redis services were unavailable. Compose/container builds, PostgreSQL migration execution, broker behavior and worker concurrency/recovery have not been validated in this environment.
+- The checked-in Playwright configuration could not be used directly because `uv` and npm are unavailable here and Vite fails on the native Rollup module noted above. The browser suite was run through an isolated local harness; the checked-in configuration also passed in hosted CI.
+- Docker, PostgreSQL and Redis services were unavailable locally. Compose validation and application image builds passed in CI. A live PostgreSQL migration, Redis broker behavior, and worker concurrency/recovery still need environment-level validation.
 
 ## Deployment and acceptance gaps
 
