@@ -7,11 +7,17 @@ from backend.db.models import Asset, Finding
 
 
 class AnalystRepository:
-    def __init__(self, session: Session):
+    def __init__(self, session: Session, owner_id: int | None = None):
         self.session = session
+        self.owner_id = owner_id
+
+    def _scope(self, query):
+        return (
+            query.where(Asset.assigned_owner_user_id == self.owner_id) if self.owner_id else query
+        )
 
     def assets(self, entity: str | None = None) -> list[Asset]:
-        query = select(Asset).where(Asset.status != "Retired")
+        query = self._scope(select(Asset).where(Asset.status != "Retired"))
         if entity:
             query = query.where(Asset.kind == entity)
         return list(self.session.scalars(query.order_by(Asset.name, Asset.id).limit(25)).all())
@@ -29,6 +35,7 @@ class AnalystRepository:
             func.sum(case((Asset.classification == "External facing", 1), else_=0)),
             func.sum(case((Asset.classification == "Internal facing", 1), else_=0)),
         ).where(Asset.status != "Retired")
+        query = self._scope(query)
         if entity:
             query = query.where(Asset.kind == entity)
         row = self.session.execute(query).one()
@@ -52,6 +59,8 @@ class AnalystRepository:
             .join(Asset, Asset.id == Finding.asset_id)
             .where(Finding.state.in_(("Open", "In Progress")))
         )
+        if self.owner_id:
+            query = query.where(Asset.assigned_owner_user_id == self.owner_id)
         if entity:
             query = query.where(Asset.kind == entity)
         query = query.order_by(
@@ -71,6 +80,8 @@ class AnalystRepository:
             .join(Asset, Asset.id == Finding.asset_id)
             .where(Finding.state.in_(("Open", "In Progress")))
         )
+        if self.owner_id:
+            query = query.where(Asset.assigned_owner_user_id == self.owner_id)
         if entity:
             query = query.where(Asset.kind == entity)
         return self.session.scalar(query) or 0

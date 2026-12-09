@@ -63,7 +63,12 @@ class DashboardRepository:
             "websitesTotal": website_total,
         }
 
-    def priority_rows(self, entity: str | None = None) -> list[tuple[Finding, Asset]]:
+    def priority_rows(
+        self,
+        entity: str | None = None,
+        owner_id: int | None = None,
+        asset_id: str | None = None,
+    ) -> list[tuple[Finding, Asset]]:
         query = (
             select(Finding, Asset)
             .join(Asset, Asset.id == Finding.asset_id)
@@ -71,4 +76,8 @@ class DashboardRepository:
         )
         if entity:
             query = query.where(Asset.kind == entity)
+        if owner_id is not None:
+            query = query.where(Asset.assigned_owner_user_id == owner_id)
+        if asset_id is not None:
+            query = query.where(Asset.id == asset_id)
         return [(row[0], row[1]) for row in self.session.execute(query).all()]

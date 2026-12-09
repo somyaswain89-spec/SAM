@@ -30,6 +30,7 @@ class RiskFactorsRead(BaseModel):
     epssPoints: int | None = None
     kevPoints: int | None = None
     unknownFactors: list[str] = Field(default_factory=list)
+    p0Triggers: list[str] = Field(default_factory=list)
 
 
 class RiskPriorityRead(FindingRead):
@@ -39,6 +40,7 @@ class RiskPriorityRead(FindingRead):
     classification: Exposure
     compliance: int | None = None
     riskScore: int = Field(ge=0, le=100)
+    priority: Literal["P0", "P1", "P2", "P3", "P4"]
     kev: bool | None = None
     epss: float | None = None
     threatIntelSource: str | None = None
@@ -48,6 +50,7 @@ class RiskPriorityRead(FindingRead):
 
 class RiskPriorityResponse(BaseModel):
     items: list[RiskPriorityRead]
+    total: int = Field(ge=0)
     sortRule: str
     scoreModel: str
 
@@ -107,6 +110,7 @@ class AttackPathEndpoint(BaseModel):
 
 
 class AttackPathRead(BaseModel):
+    id: str | None = None
     from_: AttackPathEndpoint = Field(alias="from")
     to: AttackPathEndpoint
     relationship: str
@@ -116,21 +120,49 @@ class AttackPathRead(BaseModel):
     provenance: str = "unknown"
     confidence: float = Field(ge=0, le=1)
     evidence: str = ""
+    verifiedBy: int | None = None
+    verifiedAt: str | None = None
+
+
+class AttackGraphNode(BaseModel):
+    id: str
+    name: str
+    kind: AssetType
+    classification: Exposure
+    criticality: str
+    openCriticalFindings: int = Field(ge=0)
+
+
+class AttackPathSequence(BaseModel):
+    assetIds: list[str]
+    assetNames: list[str]
+    entryAssetId: str
+    targetAssetId: str
+    riskScore: int = Field(ge=0, le=100)
+    confidence: float = Field(ge=0, le=1)
+    provenance: list[str]
+    explanation: str
 
 
 class AssetRelationshipCreate(BaseModel):
     from_asset_id: str = Field(min_length=2, max_length=120)
     to_asset_id: str = Field(min_length=2, max_length=120)
     relationship: str = Field(min_length=2, max_length=80)
-    provenance: Literal["verified", "imported", "inferred", "unknown"]
+    provenance: Literal["imported", "inferred", "unknown"]
     confidence: float = Field(ge=0, le=1)
     evidence: str = Field(min_length=3, max_length=2000)
+
+
+class AssetRelationshipVerify(BaseModel):
+    evidence: str = Field(min_length=10, max_length=2000)
 
 
 class AttackPathsRead(BaseModel):
     items: list[AttackPathRead]
     total: int = Field(ge=0)
     note: str
+    nodes: list[AttackGraphNode] = Field(default_factory=list)
+    attackPaths: list[AttackPathSequence] = Field(default_factory=list)
 
 
 class SLAForecastItem(BaseModel):

@@ -76,7 +76,7 @@ function Layout() {
   const { user, signOut } = useAuth();
   const navigate = useNavigate();
   const visibleNav = user?.role === 'application_owner'
-    ? [{ to: '/owner', label: 'My assets', icon: '⌂' }]
+    ? [{ to: '/owner', label: 'My assets', icon: '⌂' }, { to: '/analyst', label: 'AI security analyst', icon: '✦' }]
     : nav;
   return <div className="app-shell">
     <aside className="sidebar"><Brand /><div className="nav-label">{user?.role === 'application_owner' ? 'APPLICATION OWNER' : 'WORKSPACE'}</div><nav>{user?.role === 'application_owner' ? visibleNav.map((item) => <NavLink key={item.to} to={item.to}><span>{item.icon}</span>{item.label}</NavLink>) : visibleNav.slice(0, 8).map((item) => <NavLink key={item.to} to={item.to} end={item.to === '/'}><span>{item.icon}</span>{item.label}</NavLink>)}</nav>{user?.role !== 'application_owner' && <><div className="nav-label">OPERATIONS</div><nav>{visibleNav.slice(8).map((item) => <NavLink key={item.to} to={item.to}><span>{item.icon}</span>{item.label}</NavLink>)}{user?.role === 'admin' && <NavLink to="/users"><span>♙</span>User administration</NavLink>}</nav></>}<div className="side-bottom"><span className="status-dot" />API-connected view<br /><small>{user?.role} account · read only</small></div></aside>

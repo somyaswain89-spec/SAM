@@ -104,7 +104,7 @@ def create_asset(
 def lifecycle_notifications(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
-    user=Depends(current_user),
+    user=Depends(require_roles("admin", "security_admin")),
     session: Session = Depends(get_db),
 ):
     rows = session.scalars(

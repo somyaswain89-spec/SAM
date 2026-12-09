@@ -28,8 +28,9 @@ def dashboard(
 def priorities(
     entity: str | None = None,
     limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     user=Depends(current_user),
     session: Session = Depends(get_db),
 ):
     _validate_entity(entity)
-    return prioritize_findings(session, entity=entity, limit=limit)
+    return prioritize_findings(session, entity=entity, limit=limit, offset=offset)

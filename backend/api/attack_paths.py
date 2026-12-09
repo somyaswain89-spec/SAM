@@ -8,7 +8,11 @@ from backend.core.database import get_db
 from backend.core.security import current_user, require_roles
 from backend.core.util import now
 from backend.db.models import Asset, AssetRelationship
-from backend.schemas.analytics import AssetRelationshipCreate, AttackPathsRead
+from backend.schemas.analytics import (
+    AssetRelationshipCreate,
+    AssetRelationshipVerify,
+    AttackPathsRead,
+)
 from backend.services.attack_paths import list_attack_paths
 from backend.services.audit import record_event
 
@@ -32,8 +36,6 @@ def create_relationship(
     target = session.get(Asset, body.to_asset_id)
     if source is None or target is None:
         raise HTTPException(404, "Both relationship assets must exist")
-    if body.provenance == "verified" and len(body.evidence.strip()) < 10:
-        raise HTTPException(422, "Verified relationships require specific supporting evidence")
     relationship = AssetRelationship(
         id=secrets.token_urlsafe(18),
         from_asset_id=body.from_asset_id,
@@ -60,3 +62,36 @@ def create_relationship(
         body.model_dump(),
     )
     return {"id": relationship.id, **body.model_dump(), "created_at": relationship.created_at}
+
+
+@router.post("/relationships/{relationship_id}/verify")
+def verify_relationship(
+    relationship_id: str,
+    body: AssetRelationshipVerify,
+    user=Depends(require_roles("admin", "security_admin")),
+    session: Session = Depends(get_db),
+):
+    relationship = session.get(AssetRelationship, relationship_id)
+    if relationship is None:
+        raise HTTPException(404, "Asset relationship not found")
+    relationship.provenance = "verified"
+    relationship.confidence = 1.0
+    relationship.evidence = body.evidence.strip()
+    relationship.verified_by = user["id"]
+    relationship.verified_at = now()
+    record_event(
+        session,
+        user,
+        "attack_path.relationship.verify",
+        "asset_relationship",
+        relationship.id,
+        {"evidence": relationship.evidence},
+    )
+    return {
+        "id": relationship.id,
+        "provenance": relationship.provenance,
+        "confidence": relationship.confidence,
+        "evidence": relationship.evidence,
+        "verified_by": relationship.verified_by,
+        "verified_at": relationship.verified_at,
+    }

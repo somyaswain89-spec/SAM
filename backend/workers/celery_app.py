@@ -15,6 +15,7 @@ celery_app = Celery(
         "backend.workers.discovery_schedule",
         "backend.workers.threat_intel_tasks",
         "backend.workers.lifecycle_tasks",
+        "backend.workers.cmdb_tasks",
     ],
 )
 celery_app.conf.update(
@@ -46,6 +47,10 @@ celery_app.conf.update(
         "daily-authorized-external-discovery": {
             "task": "sam.schedule_daily_external_discovery",
             "schedule": crontab(hour=3, minute=45),
+        },
+        "cmdb-outbox-recovery": {
+            "task": "sam.recover_cmdb_outbox",
+            "schedule": 60.0,
         },
     },
 )

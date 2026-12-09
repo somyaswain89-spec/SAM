@@ -100,8 +100,9 @@ def answer_question(
     question: str,
     entity: str | None = None,
     history: list[dict[str, str]] | None = None,
+    owner_id: int | None = None,
 ) -> dict:
-    repository = AnalystRepository(session)
+    repository = AnalystRepository(session, owner_id=owner_id)
     finding_count = repository.open_finding_count(entity)
     model = AnalystModelAdapter()
     warning = None
@@ -117,7 +118,7 @@ def answer_question(
                 "mode": "ai-grounded",
                 "sources": ["SAM database", "AI analyst provider"],
                 "generatedAt": now(),
-                "scope": entity or "All",
+                "scope": entity or ("Assigned assets" if owner_id else "All"),
                 "warning": None,
             }
         except IntegrationError as exc:
@@ -129,6 +130,6 @@ def answer_question(
         "mode": "rule-based-qa" if warning is None else "rule-based-fallback",
         "sources": ["SAM database"],
         "generatedAt": now(),
-        "scope": entity or "All",
+        "scope": entity or ("Assigned assets" if owner_id else "All"),
         "warning": warning,
     }

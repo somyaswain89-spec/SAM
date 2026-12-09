@@ -11,9 +11,11 @@ from sqlalchemy.orm import Session
 from backend.core.config import SMTP_FROM, SMTP_HOST
 from backend.core.database import get_db
 from backend.core.security import current_user, require_roles
-from backend.db.models import Asset, AssetLifecycleEvent, LifecycleNotification, User
+from backend.db.models import Asset, AssetLifecycleEvent
 from backend.schemas.lifecycle import LifecycleEventRead, LifecycleTransition
 from backend.services.audit import record_event
+from backend.services.cmdb import asset_snapshot, enqueue_asset_event
+from backend.services.lifecycle_notifications import create_lifecycle_notifications
 from backend.workers.lifecycle_tasks import deliver_lifecycle_notification
 
 router = APIRouter(prefix="/assets", tags=["asset lifecycle"])
@@ -56,6 +58,7 @@ def transition_asset(
         raise HTTPException(409, "Only active or monitored assets can be decommissioned")
 
     now = datetime.now(UTC).isoformat()
+    before = asset_snapshot(asset)
     event = AssetLifecycleEvent(
         id=secrets.token_urlsafe(18),
         asset_id=asset_id,
@@ -69,27 +72,20 @@ def transition_asset(
     )
     asset.status = target
     asset.updated_at = now
+    enqueue_asset_event(
+        session,
+        asset,
+        event_type=f"asset.{body.action}ed" if body.action == "onboard" else "asset.decommissioned",
+        actor_id=int(user["id"]),
+        before=before,
+    )
     session.add(event)
-    assigned_owner = (
-        session.get(User, asset.assigned_owner_user_id) if asset.assigned_owner_user_id else None
+    notifications = create_lifecycle_notifications(
+        session,
+        event=event,
+        asset=asset,
+        smtp_configured=bool(SMTP_HOST and SMTP_FROM),
     )
-    recipient = assigned_owner.email if assigned_owner and assigned_owner.active else None
-    delivery_status = (
-        "no_recipient"
-        if not recipient
-        else "queued"
-        if SMTP_HOST and SMTP_FROM
-        else "awaiting_configuration"
-    )
-    notification = LifecycleNotification(
-        id=secrets.token_urlsafe(18),
-        event_id=event.id,
-        asset_id=asset.id,
-        recipient=recipient,
-        status=delivery_status,
-        created_at=now,
-    )
-    session.add(notification)
     try:
         session.flush()
     except IntegrityError:
@@ -106,12 +102,13 @@ def transition_asset(
             "previous_status": event.previous_status,
             "new_status": event.new_status,
             "reason": event.reason,
-            "notification_id": notification.id,
-            "notification_status": delivery_status,
+            "notification_ids": [notification.id for notification in notifications],
+            "notification_statuses": [notification.status for notification in notifications],
         },
     )
-    if delivery_status == "queued":
-        background_tasks.add_task(deliver_lifecycle_notification.delay, notification.id)
+    for notification in notifications:
+        if notification.status == "queued":
+            background_tasks.add_task(deliver_lifecycle_notification.delay, notification.id)
     return event
 
 

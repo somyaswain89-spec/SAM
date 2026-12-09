@@ -18,4 +18,5 @@ def ask(payload: AnalystQuestion, user=Depends(current_user), session: Session =
         question=payload.question,
         entity=payload.entity,
         history=[turn.model_dump() for turn in payload.history],
+        owner_id=int(user["id"]) if user["role"] == "application_owner" else None,
     )

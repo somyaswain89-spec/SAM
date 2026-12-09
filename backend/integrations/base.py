@@ -77,7 +77,7 @@ def request_bytes(
     parsed_url = urlsplit(url)
     if parsed_url.scheme != "https" or not parsed_url.hostname or parsed_url.username:
         raise IntegrationError("Provider requests require a configured HTTPS host")
-    if method not in {"GET", "POST"} or (method == "GET" and data is not None):
+    if method not in {"GET", "POST", "PATCH"} or (method == "GET" and data is not None):
         raise IntegrationError("Unsupported provider request method")
     opener = opener_factory(RejectRedirects())
     max_attempts = 3 if method == "GET" else 1

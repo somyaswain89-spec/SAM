@@ -20,6 +20,7 @@ from backend.db.models import (
     ComplianceEvidence,
     ContainmentAction,
     ExceptionRequest,
+    Finding,
     ImportJob,
     LifecycleNotification,
     PasswordResetToken,
@@ -111,13 +112,124 @@ def test_application_owner_is_read_only_and_scoped_to_assigned_assets(client, au
     assert dashboard.status_code == 200
     assert dashboard.json()["assignedAssetCount"] == 1
     assert [a["id"] for a in dashboard.json()["assets"]] == ["OWNED-WEB"]
+    owner_inventory = client.get("/api/v1/owner/assets?limit=1", headers=owner_auth)
+    assert owner_inventory.status_code == 200
+    assert owner_inventory.json()["total"] == 1
+    assert [a["id"] for a in owner_inventory.json()["items"]] == ["OWNED-WEB"]
+    assert (
+        client.get("/api/v1/owner/assets?q=other.example.test", headers=owner_auth).json()["total"]
+        == 0
+    )
     assert (
         client.get("/api/v1/owner/assets/OTHER-WEB/lifecycle", headers=owner_auth).status_code
         == 404
     )
     assert client.get("/api/v1/assets", headers=owner_auth).status_code == 403
     assert client.get("/api/v1/risk/priorities", headers=owner_auth).status_code == 403
+    analyst_answer = client.post(
+        "/api/v1/analyst/ask",
+        json={"question": "How many assets are in scope?"},
+        headers=owner_auth,
+    )
+    assert analyst_answer.status_code == 200
+    assert analyst_answer.json()["scope"] == "Assigned assets"
+    assert "1 assets" in analyst_answer.json()["answer"]
     assert client.post("/api/v1/owner/dashboard", headers=owner_auth).status_code == 405
+
+
+def test_mandatory_threat_signals_force_p0_priority(client, auth):
+    signals = {
+        "malware": {"exploited_by_malware": True},
+        "nessus": {"exploited_by_nessus": True},
+        "news": {"in_the_news": True},
+        "kev": {"kev": True},
+        "epss": {"epss": 0.90},
+    }
+    with SessionLocal() as session:
+        session.add(
+            Asset(
+                id="P0-TRIGGER-ASSET",
+                name="p0.example.test",
+                kind="Website",
+                classification="Internal facing",
+                criticality="Low",
+                created_at=now(),
+                updated_at=now(),
+            )
+        )
+        for name, evidence in signals.items():
+            session.add(
+                Finding(
+                    id=f"P0-{name}",
+                    asset_id="P0-TRIGGER-ASSET",
+                    title=f"P0 trigger {name}",
+                    severity="Low",
+                    state="Open",
+                    evidence=json.dumps(evidence),
+                    created_at=now(),
+                    updated_at=now(),
+                )
+            )
+        session.commit()
+
+    response = client.get("/api/v1/risk/priorities?limit=500", headers=auth)
+    assert response.status_code == 200
+    rows = {item["id"]: item for item in response.json()["items"]}
+    for name in signals:
+        row = rows[f"P0-{name}"]
+        assert row["priority"] == "P0"
+        assert row["riskScore"] == 100
+        assert row["riskFactors"]["p0Triggers"]
+        assert "Emergency P0" in row["riskExplanation"]
+
+
+def test_attack_path_endpoint_returns_evidence_scored_multihop_graph(client, auth):
+    assets = [
+        {
+            "id": "PATH-ENTRY",
+            "name": "public.example.test",
+            "kind": "Website",
+            "classification": "External facing",
+        },
+        {"id": "PATH-MIDDLE", "name": "gateway.internal.test", "kind": "Server"},
+        {
+            "id": "PATH-TARGET",
+            "name": "payments.internal.test",
+            "kind": "Server",
+            "criticality": "Critical",
+        },
+    ]
+    for index, body in enumerate(assets):
+        created = client.post(
+            "/api/v1/assets",
+            json=body,
+            headers={**auth, "Idempotency-Key": f"path-asset-create-{index:08d}"},
+        )
+        assert created.status_code == 201
+    for source, target in (("PATH-ENTRY", "PATH-MIDDLE"), ("PATH-MIDDLE", "PATH-TARGET")):
+        response = client.post(
+            "/api/v1/attack-paths/relationships",
+            json={
+                "from_asset_id": source,
+                "to_asset_id": target,
+                "relationship": "depends_on",
+                "provenance": "imported",
+                "confidence": 0.8,
+                "evidence": "Imported from approved dependency inventory",
+            },
+            headers=auth,
+        )
+        assert response.status_code == 201
+
+    graph = client.get("/api/v1/attack-paths", headers=auth)
+    assert graph.status_code == 200
+    payload = graph.json()
+    graph_node_ids = {node["id"] for node in payload["nodes"]}
+    assert {"PATH-ENTRY", "PATH-MIDDLE", "PATH-TARGET"}.issubset(graph_node_ids)
+    path = next(item for item in payload["attackPaths"] if item["targetAssetId"] == "PATH-TARGET")
+    assert path["assetIds"] == ["PATH-ENTRY", "PATH-MIDDLE", "PATH-TARGET"]
+    assert path["confidence"] == pytest.approx(0.64)
+    assert "External facing" in path["explanation"] or "public.example.test" in path["explanation"]
 
 
 def test_configured_sla_policy_is_persisted_and_used_for_missing_due_date(client, auth):
@@ -197,6 +309,51 @@ def test_attack_path_relationship_persists_provenance_and_never_promotes_importe
     )
 
 
+def test_attack_path_verification_requires_separate_authorized_review(client, auth):
+    for asset_id in ("VERIFY-SOURCE", "VERIFY-TARGET"):
+        result = client.post(
+            "/api/v1/assets",
+            json={"id": asset_id, "name": f"{asset_id.lower()}.example.test", "kind": "Server"},
+            headers={**auth, "Idempotency-Key": f"verify-asset-create-{asset_id}"},
+        )
+        assert result.status_code == 201
+    body = {
+        "from_asset_id": "VERIFY-SOURCE",
+        "to_asset_id": "VERIFY-TARGET",
+        "relationship": "depends_on",
+        "provenance": "imported",
+        "confidence": 0.7,
+        "evidence": "Imported inventory relationship",
+    }
+    assert (
+        client.post(
+            "/api/v1/attack-paths/relationships",
+            json={**body, "provenance": "verified"},
+            headers=auth,
+        ).status_code
+        == 422
+    )
+    created = client.post("/api/v1/attack-paths/relationships", json=body, headers=auth)
+    assert created.status_code == 201
+    relationship_id = created.json()["id"]
+    verified = client.post(
+        f"/api/v1/attack-paths/relationships/{relationship_id}/verify",
+        json={"evidence": "Reviewed approved network dependency record."},
+        headers=auth,
+    )
+    assert verified.status_code == 200
+    assert verified.json()["verified_by"] == 1
+    assert verified.json()["verified_at"]
+    assert verified.json()["confidence"] == 1.0
+    edge = next(
+        item
+        for item in client.get("/api/v1/attack-paths", headers=auth).json()["items"]
+        if item["from"]["id"] == "VERIFY-SOURCE"
+    )
+    assert edge["verified"] is True
+    assert edge["provenance"] == "verified"
+
+
 def test_compliance_controls_evidence_and_summary_are_persisted(client, auth):
     created = client.post(
         "/api/v1/compliance/controls",
@@ -210,6 +367,39 @@ def test_compliance_controls_evidence_and_summary_are_persisted(client, auth):
     )
     assert created.status_code == 201
     control_id = created.json()["id"]
+    asset = client.post(
+        "/api/v1/assets",
+        json={"id": "COMPLIANCE-LINK-ASSET", "name": "control.example.test", "kind": "Website"},
+        headers={**auth, "Idempotency-Key": "compliance-link-asset-0001"},
+    )
+    assert asset.status_code == 201
+    finding = client.post(
+        "/api/v1/findings",
+        json={
+            "id": "COMPLIANCE-LINK-FINDING",
+            "asset_id": "COMPLIANCE-LINK-ASSET",
+            "title": "Unpatched web server",
+            "severity": "High",
+        },
+        headers={**auth, "Idempotency-Key": "compliance-link-finding-01"},
+    )
+    assert finding.status_code == 201
+    assert (
+        client.post(
+            f"/api/v1/compliance/controls/{control_id}/assets",
+            json={"asset_id": "COMPLIANCE-LINK-ASSET"},
+            headers=auth,
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            f"/api/v1/compliance/controls/{control_id}/findings",
+            json={"finding_id": "COMPLIANCE-LINK-FINDING"},
+            headers=auth,
+        ).status_code
+        == 201
+    )
     changed = client.patch(
         f"/api/v1/compliance/controls/{control_id}", json={"status": "compliant"}, headers=auth
     )
@@ -228,6 +418,12 @@ def test_compliance_controls_evidence_and_summary_are_persisted(client, auth):
     persisted = next(item for item in listing.json()["items"] if item["id"] == control_id)
     assert persisted["status"] == "compliant"
     assert len(persisted["evidence"]) == 1
+    assert persisted["assets"] == [
+        {"asset_id": "COMPLIANCE-LINK-ASSET", "name": "control.example.test"}
+    ]
+    assert persisted["findings"] == [
+        {"finding_id": "COMPLIANCE-LINK-FINDING", "title": "Unpatched web server"}
+    ]
     summary = client.get("/api/v1/compliance/controls/summary", headers=auth).json()
     assert summary["byStatus"]["compliant"] >= 1
     assert summary["compliancePercent"] is not None
@@ -255,6 +451,14 @@ def test_lifecycle_transition_records_delivery_state_for_assigned_owner(client, 
             created_at=now(),
         )
         session.add(owner)
+        security_admin = User(
+            email="security-admin-notification@sam.local",
+            password_hash=hash_password(QA_PASSWORD),
+            role="security_admin",
+            active=True,
+            created_at=now(),
+        )
+        session.add(security_admin)
         session.flush()
         owner_id = owner.id
         session.add(
@@ -275,11 +479,19 @@ def test_lifecycle_transition_records_delivery_state_for_assigned_owner(client, 
     )
     assert result.status_code == 201
     notifications = client.get("/api/v1/assets/lifecycle-notifications", headers=auth)
-    record = next(
+    event_notifications = [
         item for item in notifications.json()["items"] if item["asset_id"] == "NOTIFY-ASSET"
+    ]
+    record = next(
+        item for item in event_notifications if item["recipient"] == "lifecycle-owner@sam.local"
     )
     assert record["status"] == "awaiting_configuration"
     assert record["recipient"] == "lifecycle-owner@sam.local"
+    assert {item["recipient"] for item in event_notifications} >= {
+        "admin@sam.local",
+        "security-admin-notification@sam.local",
+        "lifecycle-owner@sam.local",
+    }
     with SessionLocal() as session:
         assert session.get(LifecycleNotification, record["id"]) is not None
 

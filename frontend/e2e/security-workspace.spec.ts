@@ -252,3 +252,41 @@ test('attack surface records an authorized domain and clearly blocks unconfigure
   await expect(targetRow.getByRole('button', { name: 'Discover' })).toBeDisabled();
   await expect(page.getByText(/SAM does not probe, crawl, or scan the returned hostnames/)).toBeVisible();
 });
+
+test('attack-path relationships require a separate evidence-backed verification action', async ({ page }) => {
+  await page.goto('/login');
+  await page.getByLabel('Email address').fill('admin@sam.local');
+  await page.getByLabel('Password').fill(adminPassword);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+
+  const sourceId = `VERIFY-SRC-${Date.now()}`;
+  const targetId = `VERIFY-DST-${Date.now()}`;
+  const sourceName = `verify-${sourceId.toLowerCase()}.example.test`;
+  const targetName = `verify-${targetId.toLowerCase()}.example.test`;
+  for (const [assetId, assetName] of [[sourceId, sourceName], [targetId, targetName]]) {
+    await page.getByRole('link', { name: 'Asset inventory' }).click();
+    await page.getByRole('button', { name: 'Add asset' }).click();
+    const form = page.locator('form');
+    await form.getByLabel('Asset ID').fill(assetId);
+    await form.getByLabel('Name or hostname').fill(assetName);
+    await form.getByLabel('Type').selectOption('Server');
+    await form.getByLabel('Owner', { exact: true }).fill('E2E Verification');
+    await form.getByLabel('Environment').fill('QA');
+    await form.getByLabel('Criticality').selectOption('High');
+    await page.getByRole('button', { name: 'Save asset' }).click();
+    await expect(page.getByRole('row').filter({ hasText: assetId })).toBeVisible();
+  }
+
+  await page.getByRole('link', { name: 'Attack paths' }).click();
+  await page.getByLabel('From asset').selectOption(sourceId);
+  await page.getByLabel('To asset').selectOption(targetId);
+  await page.getByRole('textbox', { name: 'Relationship' }).fill('depends_on');
+  await page.getByLabel('Evidence').fill('Imported dependency record for review.');
+  await page.getByRole('button', { name: 'Save relationship' }).click();
+  await page.getByRole('button', { name: `Inspect ${sourceName} to ${targetName}` }).click();
+  const reviewedEvidence = 'Reviewed the approved network dependency record.';
+  page.once('dialog', (dialog) => dialog.accept(reviewedEvidence));
+  await page.getByRole('button', { name: 'Verify relationship' }).click();
+  await expect(page.getByText('verified · confidence 100%')).toBeVisible();
+  await expect(page.getByRole('paragraph').filter({ hasText: reviewedEvidence })).toBeVisible();
+});

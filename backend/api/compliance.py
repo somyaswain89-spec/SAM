@@ -9,15 +9,24 @@ from sqlalchemy.orm import Session
 from backend.core.database import get_db
 from backend.core.security import current_user, require_roles
 from backend.core.util import now
-from backend.db.models import ComplianceControl, ComplianceEvidence
+from backend.db.models import (
+    Asset,
+    ComplianceControl,
+    ComplianceControlAsset,
+    ComplianceControlFinding,
+    ComplianceEvidence,
+    Finding,
+)
 from backend.schemas.analytics import ComplianceAssetsRead, ComplianceSummaryRead
 from backend.schemas.compliance_controls import (
+    ComplianceAssetLinkCreate,
     ComplianceControlCreate,
     ComplianceControlPage,
     ComplianceControlRead,
     ComplianceControlUpdate,
     ComplianceEvidenceCreate,
     ComplianceEvidenceRead,
+    ComplianceFindingLinkCreate,
 )
 from backend.services.audit import record_event
 from backend.services.compliance import compliance_assets as compliance_assets_service
@@ -78,10 +87,29 @@ def list_controls(
             .where(ComplianceEvidence.control_id == control.id)
             .order_by(ComplianceEvidence.created_at.desc())
         ).all()
+        linked_assets = session.execute(
+            select(ComplianceControlAsset.asset_id, Asset.name)
+            .join(Asset, Asset.id == ComplianceControlAsset.asset_id)
+            .where(ComplianceControlAsset.control_id == control.id)
+            .order_by(Asset.name, Asset.id)
+        ).all()
+        linked_findings = session.execute(
+            select(ComplianceControlFinding.finding_id, Finding.title)
+            .join(Finding, Finding.id == ComplianceControlFinding.finding_id)
+            .where(ComplianceControlFinding.control_id == control.id)
+            .order_by(ComplianceControlFinding.finding_id)
+        ).all()
         items.append(
             {
                 **{c.name: getattr(control, c.name) for c in control.__table__.columns},
                 "evidence": evidence,
+                "assets": [
+                    {"asset_id": asset_id, "name": name} for asset_id, name in linked_assets
+                ],
+                "findings": [
+                    {"finding_id": finding_id, "title": title}
+                    for finding_id, title in linked_findings
+                ],
             }
         )
     return {"items": items, "total": total, "limit": limit, "offset": offset}
@@ -204,3 +232,71 @@ def add_control_evidence(
         {"control_id": control_id, **body.model_dump()},
     )
     return evidence
+
+
+@router.post("/controls/{control_id}/assets", status_code=201)
+def link_control_asset(
+    control_id: str,
+    body: ComplianceAssetLinkCreate,
+    user=Depends(require_roles("admin", "security_admin", "analyst")),
+    session: Session = Depends(get_db),
+):
+    if session.get(ComplianceControl, control_id) is None:
+        raise HTTPException(404, "Compliance control not found")
+    if session.get(Asset, body.asset_id) is None:
+        raise HTTPException(404, "Asset not found")
+    link = ComplianceControlAsset(
+        control_id=control_id,
+        asset_id=body.asset_id,
+        linked_by=user["id"],
+        created_at=now(),
+    )
+    session.add(link)
+    try:
+        session.flush()
+    except IntegrityError:
+        session.rollback()
+        raise HTTPException(409, "Asset is already linked to this control") from None
+    record_event(
+        session,
+        user,
+        "compliance.control.link_asset",
+        "compliance_control",
+        control_id,
+        {"asset_id": body.asset_id},
+    )
+    return {"control_id": control_id, "asset_id": body.asset_id, "created_at": link.created_at}
+
+
+@router.post("/controls/{control_id}/findings", status_code=201)
+def link_control_finding(
+    control_id: str,
+    body: ComplianceFindingLinkCreate,
+    user=Depends(require_roles("admin", "security_admin", "analyst")),
+    session: Session = Depends(get_db),
+):
+    if session.get(ComplianceControl, control_id) is None:
+        raise HTTPException(404, "Compliance control not found")
+    if session.get(Finding, body.finding_id) is None:
+        raise HTTPException(404, "Finding not found")
+    link = ComplianceControlFinding(
+        control_id=control_id,
+        finding_id=body.finding_id,
+        linked_by=user["id"],
+        created_at=now(),
+    )
+    session.add(link)
+    try:
+        session.flush()
+    except IntegrityError:
+        session.rollback()
+        raise HTTPException(409, "Finding is already linked to this control") from None
+    record_event(
+        session,
+        user,
+        "compliance.control.link_finding",
+        "compliance_control",
+        control_id,
+        {"finding_id": body.finding_id},
+    )
+    return {"control_id": control_id, "finding_id": body.finding_id, "created_at": link.created_at}

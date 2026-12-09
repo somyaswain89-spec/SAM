@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from backend.db.models import Asset
 from backend.repositories.assets import AssetRepository
 from backend.services.audit import record_event
+from backend.services.cmdb import asset_snapshot, enqueue_asset_event
 
 
 class AssetConflict(Exception):
@@ -78,6 +79,12 @@ def create_asset(session: Session, body, actor: dict) -> dict:
     except IntegrityError as exc:
         session.rollback()
         raise AssetConflict(body.id) from exc
+    enqueue_asset_event(
+        session,
+        asset,
+        event_type="asset.created",
+        actor_id=int(actor["id"]),
+    )
     record_event(session, actor, "asset.create", "asset", body.id, body.model_dump())
     return serialize_asset(asset)
 
@@ -86,9 +93,17 @@ def update_asset(session: Session, asset_id: str, values: dict, actor: dict) -> 
     asset = AssetRepository(session).get(asset_id)
     if asset is None:
         raise AssetNotFound(asset_id)
+    before = asset_snapshot(asset)
     if "attributes" in values:
         values["attributes"] = json.dumps(values["attributes"])
     values["updated_at"] = datetime.now(UTC).isoformat()
     AssetRepository(session).update(asset, values)
+    enqueue_asset_event(
+        session,
+        asset,
+        event_type="asset.updated",
+        actor_id=int(actor["id"]),
+        before=before,
+    )
     record_event(session, actor, "asset.update", "asset", asset_id, values)
     return serialize_asset(asset)

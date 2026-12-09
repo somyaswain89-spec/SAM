@@ -46,6 +46,18 @@ class ComplianceEvidenceCreate(BaseModel):
         return value
 
 
+class ComplianceAssetLinkCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    asset_id: str = Field(min_length=2, max_length=120)
+
+
+class ComplianceFindingLinkCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    finding_id: str = Field(min_length=2, max_length=150)
+
+
 class ComplianceEvidenceRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -67,6 +79,8 @@ class ComplianceControlRead(BaseModel):
     status: str
     updated_at: str
     evidence: list[ComplianceEvidenceRead] = Field(default_factory=list)
+    assets: list[dict[str, str]] = Field(default_factory=list)
+    findings: list[dict[str, str]] = Field(default_factory=list)
 
 
 class ComplianceControlPage(BaseModel):

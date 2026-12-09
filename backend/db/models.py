@@ -144,6 +144,8 @@ class AssetRelationship(Base):
     evidence: Mapped[str] = mapped_column(Text, nullable=False)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[str] = mapped_column(String(40), nullable=False)
+    verified_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    verified_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
 
 
 class ComplianceControl(Base):
@@ -182,6 +184,34 @@ class ComplianceEvidence(Base):
     description: Mapped[str] = mapped_column(Text, nullable=False)
     expires_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
     recorded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[str] = mapped_column(String(40), nullable=False)
+
+
+class ComplianceControlAsset(Base):
+    __tablename__ = "compliance_control_assets"
+    __table_args__ = (Index("ix_compliance_control_assets_asset", "asset_id"),)
+
+    control_id: Mapped[str] = mapped_column(
+        ForeignKey("compliance_controls.id", ondelete="CASCADE"), primary_key=True
+    )
+    asset_id: Mapped[str] = mapped_column(
+        ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True
+    )
+    linked_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[str] = mapped_column(String(40), nullable=False)
+
+
+class ComplianceControlFinding(Base):
+    __tablename__ = "compliance_control_findings"
+    __table_args__ = (Index("ix_compliance_control_findings_finding", "finding_id"),)
+
+    control_id: Mapped[str] = mapped_column(
+        ForeignKey("compliance_controls.id", ondelete="CASCADE"), primary_key=True
+    )
+    finding_id: Mapped[str] = mapped_column(
+        ForeignKey("findings.id", ondelete="CASCADE"), primary_key=True
+    )
+    linked_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[str] = mapped_column(String(40), nullable=False)
 
 
@@ -286,6 +316,107 @@ class SyncRun(Base):
     records_read: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     records_written: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class CMDBSyncEvent(Base):
+    """Durable event outbox for provider-confirmed CMDB synchronization."""
+
+    __tablename__ = "cmdb_sync_events"
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_cmdb_sync_event_idempotency"),
+        CheckConstraint("direction IN ('outbound','inbound')", name="ck_cmdb_sync_event_direction"),
+        CheckConstraint(
+            "status IN ('queued','running','succeeded','awaiting_configuration',"
+            "'retry_scheduled','failed','dead_letter','conflict')",
+            name="ck_cmdb_sync_event_status",
+        ),
+        Index("ix_cmdb_sync_events_status_next", "status", "next_attempt_at"),
+        Index("ix_cmdb_sync_events_asset_created", "asset_id", "created_at"),
+        Index("ix_cmdb_sync_events_provider_created", "provider", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    direction: Mapped[str] = mapped_column(String(16), nullable=False)
+    provider: Mapped[str] = mapped_column(String(80), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    asset_id: Mapped[str | None] = mapped_column(
+        ForeignKey("assets.id", ondelete="SET NULL"), nullable=True
+    )
+    external_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    correlation_id: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    source_system: Mapped[str] = mapped_column(String(80), nullable=False)
+    payload: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    max_attempts: Mapped[int] = mapped_column(Integer, default=8, server_default="8")
+    last_attempt_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    next_attempt_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    provider_reference: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[str] = mapped_column(String(40), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(40), nullable=False)
+    completed_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+
+class CMDBAssetLink(Base):
+    """Correlation and last-synchronized snapshots for one provider asset record."""
+
+    __tablename__ = "cmdb_asset_links"
+    __table_args__ = (
+        UniqueConstraint("provider", "external_id", name="uq_cmdb_asset_link_external"),
+        Index("ix_cmdb_asset_links_provider", "provider"),
+    )
+
+    asset_id: Mapped[str] = mapped_column(
+        ForeignKey("assets.id", ondelete="RESTRICT"), primary_key=True
+    )
+    provider: Mapped[str] = mapped_column(String(80), nullable=False)
+    external_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    external_table: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    last_cmdb_snapshot: Mapped[str] = mapped_column(Text, default="{}", server_default="{}")
+    last_sam_snapshot: Mapped[str] = mapped_column(Text, default="{}", server_default="{}")
+    last_synced_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    updated_at: Mapped[str] = mapped_column(String(40), nullable=False)
+
+
+class CMDBReconciliation(Base):
+    """Administrator-reviewed field conflicts; neither side is silently overwritten."""
+
+    __tablename__ = "cmdb_reconciliations"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending','resolved','dismissed')",
+            name="ck_cmdb_reconciliation_status",
+        ),
+        Index("ix_cmdb_reconciliation_status_created", "status", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    event_id: Mapped[str] = mapped_column(
+        ForeignKey("cmdb_sync_events.id", ondelete="RESTRICT"), unique=True, nullable=False
+    )
+    asset_id: Mapped[str] = mapped_column(ForeignKey("assets.id", ondelete="RESTRICT"))
+    conflicts: Mapped[str] = mapped_column(Text, nullable=False)
+    sam_snapshot: Mapped[str] = mapped_column(Text, nullable=False)
+    cmdb_snapshot: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="pending", server_default="pending")
+    resolution: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    resolved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    resolved_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    created_at: Mapped[str] = mapped_column(String(40), nullable=False)
+
+
+class CMDBSandboxAsset(Base):
+    """Isolated development adapter data; never represents a live CMDB provider."""
+
+    __tablename__ = "cmdb_sandbox_assets"
+    __table_args__ = (UniqueConstraint("external_id", name="uq_cmdb_sandbox_external"),)
+
+    external_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    payload: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(40), nullable=False)
 
 
 class ExceptionRequest(Base):

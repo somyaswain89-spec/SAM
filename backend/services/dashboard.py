@@ -44,9 +44,19 @@ def _evidence(value: str, finding_id: str) -> dict:
         return {}
 
 
-def prioritize_findings(session: Session, *, entity: str | None = None, limit: int = 100) -> dict:
+def prioritize_findings(
+    session: Session,
+    *,
+    entity: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    owner_id: int | None = None,
+    asset_id: str | None = None,
+) -> dict:
     scored = []
-    priority_rows = DashboardRepository(session).priority_rows(entity)
+    priority_rows = DashboardRepository(session).priority_rows(
+        entity, owner_id=owner_id, asset_id=asset_id
+    )
     linked_cves = cves_by_finding_id(session, (finding.id for finding, _asset in priority_rows))
     intel_by_cve = ThreatIntelRepository(session).records_for_cves(
         {cve for finding, _asset in priority_rows for cve in linked_cves.get(finding.id, [])}
@@ -83,6 +93,20 @@ def prioritize_findings(session: Session, *, entity: str | None = None, limit: i
             else (evidence_kev if isinstance(evidence_kev, bool) else None)
         )
         kev_points = 10 if kev is True else (0 if kev is False else None)
+        malware = evidence.get("exploited_by_malware") is True
+        nessus = evidence.get("exploited_by_nessus") is True
+        in_the_news = evidence.get("in_the_news") is True
+        p0_triggers = []
+        if malware:
+            p0_triggers.append("Exploit reported in malware")
+        if nessus:
+            p0_triggers.append("Nessus exploitation indicator")
+        if in_the_news:
+            p0_triggers.append("Exploitation reported in the news")
+        if kev is True:
+            p0_triggers.append("CISA Known Exploited Vulnerability")
+        if epss is not None and epss >= 0.90:
+            p0_triggers.append("EPSS at or above 0.90")
         score = (
             SEVERITY_WEIGHTS.get(finding.severity, 0)
             + (20 if asset.classification == "External facing" else 0)
@@ -101,7 +125,18 @@ def prioritize_findings(session: Session, *, entity: str | None = None, limit: i
                 "criticality": asset.criticality,
                 "classification": asset.classification,
                 "compliance": asset.compliance,
-                "riskScore": min(score, 100),
+                "riskScore": 100 if p0_triggers else min(score, 100),
+                "priority": (
+                    "P0"
+                    if p0_triggers
+                    else "P1"
+                    if score >= 70
+                    else "P2"
+                    if score >= 45
+                    else "P3"
+                    if score >= 20
+                    else "P4"
+                ),
                 "kev": kev,
                 "epss": epss,
                 "threatIntelSource": (
@@ -117,6 +152,7 @@ def prioritize_findings(session: Session, *, entity: str | None = None, limit: i
                     "epss": epss,
                     "epssPoints": epss_points,
                     "kevPoints": kev_points,
+                    "p0Triggers": p0_triggers,
                     "unknownFactors": [
                         name for name, value in (("KEV", kev), ("EPSS", epss)) if value is None
                     ],
@@ -129,6 +165,9 @@ def prioritize_findings(session: Session, *, entity: str | None = None, limit: i
                     ),
                 },
                 "riskExplanation": (
+                    ("Emergency P0: " + "; ".join(p0_triggers) + ". ") if p0_triggers else ""
+                )
+                + (
                     f"Severity {finding.severity}; "
                     f"{'external exposure; ' if asset.classification == 'External facing' else ''}"
                     f"{'critical asset; ' if asset.criticality == 'Critical' else ''}"
@@ -139,11 +178,14 @@ def prioritize_findings(session: Session, *, entity: str | None = None, limit: i
             }
         )
         scored.append(row)
-    items = sorted(
+    sorted_rows = sorted(
         scored, key=lambda item: (-item["riskScore"], item["due_at"] or "9999", item["id"])
-    )[:limit]
+    )
+    total = len(sorted_rows)
+    items = sorted_rows[offset : offset + limit]
     return {
         "items": items,
+        "total": total,
         "sortRule": "riskScore desc, due date asc, finding ID asc",
         "scoreModel": "sam-heuristic-v2: known factors only; missing EPSS/KEV are reported unknown and contribute no points; not a calibrated probability",
     }
