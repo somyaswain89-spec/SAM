@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -38,6 +38,7 @@ from backend.services.external_discovery import (
 )
 from backend.services.idempotency import IdempotencyConflict, execute_idempotently
 from backend.workers.external_discovery_tasks import run_external_discovery
+from backend.workers.lifecycle_tasks import deliver_lifecycle_notification
 
 router = APIRouter(prefix="/exposure/discovery", tags=["authorized external discovery"])
 IDEMPOTENCY_HEADER = Header(
@@ -221,12 +222,13 @@ def get_candidates(
 def decide_candidate(
     candidate_id: str,
     body: ExternalAssetReview,
+    background_tasks: BackgroundTasks,
     idempotency_key: str = IDEMPOTENCY_HEADER,
     user=Depends(require_roles("admin", "security_admin")),
     session: Session = Depends(get_db),
 ):
     try:
-        return execute_idempotently(
+        result = execute_idempotently(
             session,
             actor=user,
             operation="exposure.discovery.candidate.review",
@@ -235,6 +237,9 @@ def decide_candidate(
             response_status=200,
             execute=lambda: review_candidate(session, candidate_id, body.decision, body.note, user),
         )
+        for notification_id in session.info.pop("lifecycle_notification_ids", []):
+            background_tasks.add_task(deliver_lifecycle_notification.delay, notification_id)
+        return result
     except IdempotencyConflict as exc:
         raise HTTPException(409, str(exc)) from None
     except DiscoveryNotFound as exc:

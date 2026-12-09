@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, datetime
 
@@ -10,6 +11,7 @@ from backend.db.models import Asset
 from backend.repositories.assets import AssetRepository
 from backend.services.audit import record_event
 from backend.services.cmdb import asset_snapshot, enqueue_asset_event
+from backend.services.lifecycle_notifications import record_lifecycle_event
 
 
 class AssetConflict(Exception):
@@ -76,14 +78,29 @@ def create_asset(session: Session, body, actor: dict) -> dict:
     )
     try:
         AssetRepository(session).add(asset)
+        session.flush()
     except IntegrityError as exc:
         session.rollback()
         raise AssetConflict(body.id) from exc
+    event, _ = record_lifecycle_event(
+        session,
+        asset=asset,
+        action="create",
+        source_system="SAM",
+        previous_status="Unregistered",
+        new_status=asset.status,
+        reason="Asset registered in SAM",
+        idempotency_key="asset:create:" + hashlib.sha256(asset.id.encode()).hexdigest(),
+        actor_id=int(actor["id"]),
+        correlation_id="sam:asset:" + hashlib.sha256(asset.id.encode()).hexdigest()[:40],
+        created_at=asset.created_at,
+    )
     enqueue_asset_event(
         session,
         asset,
         event_type="asset.created",
         actor_id=int(actor["id"]),
+        correlation_id=event.correlation_id,
     )
     record_event(session, actor, "asset.create", "asset", body.id, body.model_dump())
     return serialize_asset(asset)

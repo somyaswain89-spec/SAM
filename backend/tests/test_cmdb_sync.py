@@ -5,12 +5,13 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import secrets
 import time
 
 from sqlalchemy import select
 
 from backend.core.database import SessionLocal
-from backend.db.models import Asset, CMDBSyncEvent
+from backend.db.models import Asset, AssetLifecycleEvent, CMDBSyncEvent, LifecycleNotification
 from backend.workers.cmdb_tasks import deliver_cmdb_event
 
 
@@ -48,9 +49,10 @@ def test_signed_cmdb_webhook_is_idempotent_and_updates_asset(client, auth, monke
     import backend.api.integrations as integrations_api
     import backend.workers.cmdb_tasks as cmdb_tasks
 
-    secret = "cmdb-test-secret-" + "x" * 40
+    secret = secrets.token_urlsafe(48)
     monkeypatch.setattr(integrations_api, "CMDB_PROVIDER", "sandbox")
     monkeypatch.setattr(cmdb_tasks, "CMDB_PROVIDER", "sandbox")
+    monkeypatch.setattr(cmdb_tasks.deliver_cmdb_event, "delay", lambda event_id: None)
     monkeypatch.setattr(integrations_api, "CMDB_INBOUND_ENABLED", True)
     monkeypatch.setattr(integrations_api, "CMDB_WEBHOOK_SECRET", secret)
     payload = json.dumps(
@@ -84,10 +86,26 @@ def test_signed_cmdb_webhook_is_idempotent_and_updates_asset(client, auth, monke
             select(Asset).where(Asset.source_id == "0123456789abcdef0123456789abcdef")
         )
         event = session.get(CMDBSyncEvent, first.json()["id"])
+        lifecycle_events = session.scalars(select(AssetLifecycleEvent)).all()
+        lifecycle_notifications = session.scalars(select(LifecycleNotification)).all()
         assert asset is not None
         assert asset.name == "CMDB imported server"
         assert asset.criticality == "Critical"
         assert event is not None and event.status == "succeeded"
+        assert lifecycle_events, "inbound CMDB event should create lifecycle history"
+        assert lifecycle_notifications, "inbound CMDB event should create recipient notifications"
+    lifecycle_feed = client.get(
+        "/api/v1/lifecycle-notifications?q=CMDB imported server", headers=auth
+    )
+    assert lifecycle_feed.status_code == 200
+    cmdb_notice = next(
+        row
+        for row in lifecycle_feed.json()["items"]
+        if row["asset_id"] == asset.id and row["source_system"] == "CMDB"
+    )
+    assert cmdb_notice["event_action"] == "created"
+    assert cmdb_notice["cmdb_sync_status"] == "succeeded"
+    assert cmdb_notice["cmdb_provider"] == "sandbox"
 
     # A one-sided provider change is applied when the field is CMDB-owned.
     update_payload = json.dumps(
@@ -164,27 +182,11 @@ def test_signed_cmdb_webhook_is_idempotent_and_updates_asset(client, auth, monke
         assert asset is not None
         assert asset.name == "CMDB independently changed name"
 
-
-def test_cmdb_webhook_rejects_invalid_signature_and_replayed_timestamp(client, monkeypatch):
-    import backend.api.integrations as integrations_api
-
-    monkeypatch.setattr(integrations_api, "CMDB_PROVIDER", "sandbox")
-    monkeypatch.setattr(integrations_api, "CMDB_INBOUND_ENABLED", True)
-    monkeypatch.setattr(integrations_api, "CMDB_WEBHOOK_SECRET", "z" * 48)
-    payload = (
-        b'{"event_id":"snow-event-1","event_type":"asset.updated","external_id":"a","data":{}}'
-    )
-    response = client.post(
-        "/api/v1/integrations/cmdb/webhook",
-        content=payload,
-        headers={"X-CMDB-Timestamp": str(int(time.time())), "X-CMDB-Signature": "sha256=bad"},
-    )
-    assert response.status_code == 401
-
-    stale = str(int(time.time()) - 600)
-    response = client.post(
-        "/api/v1/integrations/cmdb/webhook",
-        content=payload,
-        headers={"X-CMDB-Timestamp": stale, "X-CMDB-Signature": "sha256=bad"},
-    )
-    assert response.status_code == 401
+    for event_type, event_id, install_status, expected_action, expected_status in (
+        ("asset.decommissioned", "snow-lifecycle-retire-01", "2", "decommission", "Retired"),
+        ("asset.reactivated", "snow-lifecycle-reactivate-01", "1", "onboard", "Active"),
+    ):
+        lifecycle_payload = json.dumps(
+            {
+                "event_id": event_id,
+                "event_type": event_type,

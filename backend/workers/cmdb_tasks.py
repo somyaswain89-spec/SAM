@@ -64,29 +64,27 @@ def deliver_cmdb_event(event_id: str) -> dict[str, str]:
                 event_row.provider_reference = external_reference
             else:
                 imported_asset_id = process_inbound(session, event_row)
-                if event_row.event_type in {
-                    "asset.decommissioned",
-                    "asset.deleted",
-                    "asset.reactivated",
-                }:
-                    lifecycle_event = session.scalar(
-                        select(AssetLifecycleEvent).where(
-                            AssetLifecycleEvent.idempotency_key == f"cmdb:{event_row.id}"
-                        )
+                # SessionLocal disables autoflush; ensure the lifecycle row inserted by
+                # process_inbound is query-visible before creating its recipients.
+                session.flush()
+                lifecycle_event = session.scalar(
+                    select(AssetLifecycleEvent).where(
+                        AssetLifecycleEvent.idempotency_key == f"cmdb:{event_row.id}"
                     )
-                    imported_asset = session.get(Asset, imported_asset_id)
-                    if lifecycle_event and imported_asset:
-                        created_notifications = create_lifecycle_notifications(
-                            session,
-                            event=lifecycle_event,
-                            asset=imported_asset,
-                            smtp_configured=bool(SMTP_HOST and SMTP_FROM),
-                        )
-                        session.info["lifecycle_notification_ids"] = [
-                            notification.id
-                            for notification in created_notifications
-                            if notification.status == "queued"
-                        ]
+                )
+                imported_asset = session.get(Asset, imported_asset_id)
+                if lifecycle_event and imported_asset:
+                    created_notifications = create_lifecycle_notifications(
+                        session,
+                        event=lifecycle_event,
+                        asset=imported_asset,
+                        smtp_configured=bool(SMTP_HOST and SMTP_FROM),
+                    )
+                    session.info["lifecycle_notification_ids"] = [
+                        notification.id
+                        for notification in created_notifications
+                        if notification.status == "queued"
+                    ]
             if event_row.status == "running":
                 event_row.status = "succeeded"
                 event_row.completed_at = now()
@@ -185,37 +183,4 @@ def deliver_cmdb_event(event_id: str) -> dict[str, str]:
 
 @celery_app.task(name="sam.recover_cmdb_outbox")
 def recover_cmdb_outbox() -> dict[str, int]:
-    """Re-dispatch due events and recover jobs lost after a worker crash."""
-    session = SessionLocal()
-    try:
-        timestamp = now()
-        rows = session.scalars(
-            select(CMDBSyncEvent)
-            .where(
-                or_(
-                    CMDBSyncEvent.status == "queued",
-                    (CMDBSyncEvent.status == "retry_scheduled")
-                    & (CMDBSyncEvent.next_attempt_at <= timestamp),
-                    (CMDBSyncEvent.status == "running")
-                    & (
-                        CMDBSyncEvent.last_attempt_at
-                        <= (datetime.now(UTC) - timedelta(minutes=10)).isoformat()
-                    ),
-                )
-            )
-            .order_by(CMDBSyncEvent.created_at, CMDBSyncEvent.id)
-            .limit(100)
-        ).all()
-        ids = [row.id for row in rows]
-        for row in rows:
-            if row.status == "running":
-                row.status = "retry_scheduled"
-                row.next_attempt_at = timestamp
-                row.last_error = "Worker did not record completion before its lease expired"
-                row.updated_at = timestamp
-        session.commit()
-        for event_id in ids:
-            deliver_cmdb_event.delay(event_id)
-        return {"dispatched": len(ids)}
-    finally:
-        session.close()
+    """Re-dispatch due event

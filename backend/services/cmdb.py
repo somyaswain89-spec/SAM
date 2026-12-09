@@ -40,6 +40,7 @@ def enqueue_asset_event(
     event_type: str,
     actor_id: int | None,
     before: dict[str, Any] | None = None,
+    correlation_id: str | None = None,
 ) -> CMDBSyncEvent:
     """Record an outbound event in the same transaction as the SAM asset change."""
     timestamp = datetime.now(UTC).isoformat()
@@ -54,7 +55,7 @@ def enqueue_asset_event(
         asset_id=asset.id,
         external_id=asset.source_id,
         idempotency_key=secrets.token_urlsafe(32),
-        correlation_id=secrets.token_urlsafe(24),
+        correlation_id=correlation_id or secrets.token_urlsafe(24),
         source_system="sam",
         payload=json.dumps({"before": before, "asset": after}, sort_keys=True),
         status=status,

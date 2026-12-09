@@ -64,8 +64,13 @@ fi
 export APP_ENV=development
 export SAM_MODE=qa
 export DATABASE_URL
-export SAM_ADMIN_EMAIL="${SAM_ADMIN_EMAIL:-admin@sam.local}"
+if [[ -n "${SAM_ADMIN_EMAIL:-}" && "$SAM_ADMIN_EMAIL" != "admin@sam.local" ]]; then
+  echo "Local QA role provisioning requires SAM_ADMIN_EMAIL=admin@sam.local." >&2
+  exit 1
+fi
+export SAM_ADMIN_EMAIL="admin@sam.local"
 export SAM_ADMIN_PASSWORD
+export SAM_QA_CREDENTIALS_FILE="$LOCAL_DIR/role-credentials.json"
 export SAM_TOKEN_SECRET
 export COOKIE_SECURE=false
 export CORS_ORIGINS="http://127.0.0.1:5173"
@@ -83,7 +88,7 @@ fi
 
 "$ALEMBIC" -c "$ROOT/alembic.ini" upgrade head
 cd "$ROOT"
-"$PYTHON" -c 'import os; from sqlalchemy import select; from backend.core.database import SessionLocal; from backend.core.security import hash_password; from backend.db.models import User; session = SessionLocal(); user = session.scalar(select(User).where(User.email == os.environ["SAM_ADMIN_EMAIL"].lower())); user and setattr(user, "password_hash", hash_password(os.environ["SAM_ADMIN_PASSWORD"])); user and session.commit(); session.close()'
+PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON" "$ROOT/scripts/provision-local-qa-accounts.py"
 "$UVICORN" backend.app:app --host 127.0.0.1 --port 8000 \
   >"$LOCAL_DIR/api.log" 2>&1 &
 API_PID=$!
@@ -133,7 +138,7 @@ else
   echo "SAM local QA is ready at http://127.0.0.1:8000 (built frontend served by FastAPI)"
 fi
 echo "API readiness: http://127.0.0.1:8000/health/ready"
-echo "Demo login: $SAM_ADMIN_EMAIL / $SAM_ADMIN_PASSWORD"
+echo "Local QA role credentials are stored at $SAM_QA_CREDENTIALS_FILE (file mode 0600)."
 echo "Press Ctrl+C to stop both services. This profile uses a local SQLite DB and inline QA tasks."
 tail -n 0 -F "$LOCAL_DIR/api.log" "$LOCAL_DIR/frontend.log" &
 TAIL_PID=$!

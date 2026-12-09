@@ -30,6 +30,7 @@ class FindingRead(BaseModel):
     first_seen: str | None = None
     last_seen: str | None = None
     due_at: str | None = None
+    sla_policy_version: int | None = None
     evidence: dict[str, Any] = Field(default_factory=dict)
     created_at: str
     updated_at: str
@@ -85,9 +86,7 @@ class PasswordResetConfirm(BaseModel):
 class CreateUser(BaseModel):
     email: str = Field(min_length=5, max_length=320, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
     password: str = Field(min_length=12, max_length=256)
-    role: Literal[
-        "admin", "security_admin", "analyst", "auditor", "viewer", "application_owner"
-    ] = "analyst"
+    role: Literal["admin", "security_admin", "analyst", "auditor", "application_owner"] = "analyst"
 
 
 class AssetCreate(BaseModel):

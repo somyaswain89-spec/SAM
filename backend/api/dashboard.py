@@ -5,6 +5,7 @@ from backend.core.database import get_db
 from backend.core.security import current_user
 from backend.schemas.analytics import DashboardRead, RiskPriorityResponse
 from backend.services.dashboard import dashboard_summary, prioritize_findings
+from backend.services.risk_history import record_changed_assessments
 
 router = APIRouter(prefix="", tags=["dashboard and risk"])
 
@@ -34,3 +35,17 @@ def priorities(
 ):
     _validate_entity(entity)
     return prioritize_findings(session, entity=entity, limit=limit, offset=offset)
+
+
+@router.post("/risk/assessments", response_model=RiskPriorityResponse)
+def assess_risk(
+    entity: str | None = None,
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    user=Depends(current_user),
+    session: Session = Depends(get_db),
+):
+    _validate_entity(entity)
+    result = prioritize_findings(session, entity=entity, limit=limit, offset=offset)
+    record_changed_assessments(session, result["items"])
+    return result

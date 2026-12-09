@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.core.database import get_db
 from backend.core.security import current_user, require_roles
-from backend.db.models import LifecycleNotification, User
+from backend.db.models import AssetLifecycleEvent, LifecycleNotification, User
 from backend.schemas.common import AssetCreate, AssetRead, AssetUpdate, PageResponse
 from backend.services.assets import (
     AssetConflict,
@@ -20,6 +20,8 @@ from backend.services.assets import get_asset as get_asset_service
 from backend.services.assets import list_assets as list_assets_service
 from backend.services.assets import update_asset as update_asset_service
 from backend.services.idempotency import IdempotencyConflict, execute_idempotently
+from backend.services.lifecycle_notifications import list_lifecycle_notifications
+from backend.workers.lifecycle_tasks import deliver_lifecycle_notification
 
 router = APIRouter(prefix="/assets", tags=["asset inventory"])
 
@@ -70,6 +72,7 @@ def list_assets(
 @router.post("", status_code=201, response_model=AssetRead)
 def create_asset(
     body: AssetCreate,
+    background_tasks: BackgroundTasks,
     idempotency_key: str = Header(
         ..., alias="Idempotency-Key", min_length=16, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$"
     ),
@@ -83,7 +86,7 @@ def create_asset(
         if assigned is None or assigned.role != "application_owner" or not assigned.active:
             raise HTTPException(422, "Assigned user must be an active Application Owner")
     try:
-        return execute_idempotently(
+        asset = execute_idempotently(
             session,
             actor=user,
             operation="assets.create",
@@ -92,6 +95,22 @@ def create_asset(
             response_status=201,
             execute=lambda: create_asset_service(session, body, user),
         )
+        event = session.scalar(
+            select(AssetLifecycleEvent).where(
+                AssetLifecycleEvent.asset_id == asset["id"],
+                AssetLifecycleEvent.action == "create",
+            )
+        )
+        if event:
+            queued = session.scalars(
+                select(LifecycleNotification).where(
+                    LifecycleNotification.event_id == event.id,
+                    LifecycleNotification.status == "queued",
+                )
+            ).all()
+            for notification in queued:
+                background_tasks.add_task(deliver_lifecycle_notification.delay, notification.id)
+        return asset
     except IdempotencyConflict as exc:
         raise HTTPException(409, str(exc)) from None
     except AssetConflict:
@@ -102,18 +121,12 @@ def create_asset(
 
 @router.get("/lifecycle-notifications")
 def lifecycle_notifications(
-    limit: int = Query(100, ge=1, le=500),
+    limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    user=Depends(require_roles("admin", "security_admin")),
+    user=Depends(require_roles("admin", "security_admin", "analyst")),
     session: Session = Depends(get_db),
 ):
-    rows = session.scalars(
-        select(LifecycleNotification)
-        .order_by(LifecycleNotification.created_at.desc(), LifecycleNotification.id)
-        .limit(limit)
-        .offset(offset)
-    ).all()
-    return {"items": rows, "limit": limit, "offset": offset}
+    return list_lifecycle_notifications(session, limit=limit, offset=offset)
 
 
 @router.get("/{asset_id}", response_model=AssetRead)

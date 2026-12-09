@@ -6,7 +6,7 @@ SAM is being rebuilt as a full-stack application. The browser client is React, T
 
 The repository contains the React client, authenticated/versioned API, relational schema and migrations, account/session controls, asset and finding workflows, risk/compliance/exposure views, CISA KEV and FIRST EPSS ingestion, audit chain, governance and containment approval records, CSV/XLSX import/export jobs, and Docker Compose deployment files. Qualys VMDR and ServiceNow CMDB adapters use configured endpoints and asynchronous read-only sync jobs. Passive external-domain discovery uses explicitly authorized targets and SSLMate Cert Spotter certificate-transparency data; discoveries remain candidates until an administrator verifies and promotes them to inventory. ServiceNow incident creation is separately disabled by default and requires a dedicated writer account, explicit configuration, analyst action, persisted idempotency, and provider confirmation. Containment approvals are recorded in SAM and do not isolate customer infrastructure until an external provider adapter is implemented and configured.
 
-This is an active engineering transformation, not a production certification. See [the engineering audit](docs/ENGINEERING_AUDIT.md) for implemented scope, verification evidence, and outstanding work. PostgreSQL, Redis, Docker, and browser end-to-end verification must be run in an environment that provides those services before production acceptance.
+This is an active engineering transformation, not a production certification. See [the current implementation report](docs/ENTERPRISE_TRANSFORMATION_REPORT.md) for verified scope, test results, and remaining dependencies. PostgreSQL, Redis, Docker, and browser end-to-end verification must be run in an environment that provides those services before production acceptance.
 
 ## Run locally
 
@@ -41,7 +41,7 @@ uv run uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
 
 For a single-process local QA session without Redis, set `CELERY_TASK_ALWAYS_EAGER=true` while `APP_ENV=development`; this runs the actual Celery task functions inline so CSV/XLSX import and export flows can be exercised. Keep this setting disabled in shared QA and production, where tasks must run through the Redis-backed worker service.
 
-The API docs are at `/api/v1/docs` outside production. Sample data is never loaded unless `LOAD_SAMPLE_DATA=true` is explicitly set in a development/QA environment. The lightweight `scripts/run-local-qa.sh` launcher generates an unguessable local administrator password on first run, saves it in the ignored `.sam-local` directory, and prints it for that session. It resets the local QA admin password to that private value when restarted. Docker Compose uses the bootstrap credentials configured in `.env` instead.
+The API docs are at `/api/v1/docs` outside production. Sample data is never loaded unless `LOAD_SAMPLE_DATA=true` is explicitly set in a development/QA environment. The lightweight `scripts/run-local-qa.sh` launcher provisions one independent generated login for each of the five supported roles. It saves the local login emails and passwords in `.sam-local/role-credentials.json` inside a mode-`0700` directory, with the file set to mode `0600`; it does not print passwords. The file is Git-ignored and must stay on the local machine. The staging provisioning procedure is explicit and separate; it never runs at app startup. Docker Compose uses the bootstrap credentials configured in `.env` instead.
 
 ## Verify changes
 
@@ -91,6 +91,7 @@ flowchart LR
 - `backend/core/` — settings, database sessions, authentication, logging, and cross-cutting controls.
 - `backend/integrations/` — external connector and notification adapters.
 - `backend/workers/` — Celery app and asynchronous task handlers.
+- `backend/qa/` — isolated deterministic sample data and explicit local/staging account provisioning.
 - `backend/migrations/versions/` — reviewed, versioned schema changes.
 - `backend/tests/` — backend API/security/import tests.
 - `docs/` and `scripts/` — audit, QA/deployment procedures, backup, and restore.
@@ -106,3 +107,5 @@ flowchart LR
 - Configure external TLS termination, secret management, persistent encrypted volumes, monitoring, log retention, backup storage, and recovery objectives for the customer environment.
 
 See [operations and recovery](docs/OPERATIONS.md) for environment, deployment, backup, restore, and rollback procedures.
+
+For the five-role permission model and Application Owner guide, see [role access](docs/ROLE_AND_PERMISSION_MATRIX.md). For lifecycle notifications and delivery recovery, see [lifecycle design](docs/ASSET_LIFECYCLE_AND_NOTIFICATION_DESIGN.md).

@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-Role = Literal["admin", "security_admin", "analyst", "auditor", "viewer", "application_owner"]
+Role = Literal["admin", "security_admin", "analyst", "auditor", "application_owner"]
 
 
 class UserSummary(BaseModel):

@@ -7,7 +7,11 @@ from sqlalchemy import select
 
 from backend.core.database import SessionLocal
 from backend.core.util import now
-from backend.db.models import Asset, Finding, FindingCVE, ZeroDaySignal
+from backend.db.models import Asset, AssetLifecycleEvent, Finding, FindingCVE, ZeroDaySignal
+from backend.services.lifecycle_notifications import (
+    create_lifecycle_notifications,
+    record_lifecycle_event,
+)
 
 
 def load_qa_data() -> None:
@@ -171,7 +175,36 @@ def load_qa_data() -> None:
         created_at=created,
     )
     with SessionLocal() as session:
-        if session.scalar(select(Asset.id).limit(1)):
-            return
-        session.add_all([*assets, *findings, signal])
+        if not session.scalar(select(Asset.id).limit(1)):
+            session.add_all([*assets, *findings, signal])
+            session.flush()
+        for sample in assets:
+            asset = session.get(Asset, sample.id)
+            if asset is None:
+                continue
+            idempotency_key = f"qa:asset:create:{asset.id}"
+            event = session.scalar(
+                select(AssetLifecycleEvent).where(
+                    AssetLifecycleEvent.asset_id == asset.id,
+                    AssetLifecycleEvent.idempotency_key == idempotency_key,
+                )
+            )
+            if event is None:
+                event, _ = record_lifecycle_event(
+                    session,
+                    asset=asset,
+                    action="create",
+                    source_system="SAM",
+                    previous_status="Unregistered",
+                    new_status=asset.status,
+                    reason="Fictional asset loaded from the isolated SAM QA data set.",
+                    idempotency_key=idempotency_key,
+                    created_at=asset.created_at,
+                )
+            create_lifecycle_notifications(
+                session,
+                event=event,
+                asset=asset,
+                smtp_configured=False,
+            )
         session.commit()

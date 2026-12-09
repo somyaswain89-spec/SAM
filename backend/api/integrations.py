@@ -323,7 +323,11 @@ async def receive_cmdb_webhook(
         asset_id=None,
         external_id=body.external_id,
         idempotency_key=key,
-        correlation_id=body.event_id,
+        correlation_id=(
+            body.event_id
+            if len(body.event_id) <= 80
+            else "cmdb:" + hashlib.sha256(body.event_id.encode()).hexdigest()[:64]
+        ),
         source_system=CMDB_PROVIDER,
         payload=encoded,
         status="queued",

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import secrets
+import hashlib
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query
@@ -8,14 +8,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend.core.config import SMTP_FROM, SMTP_HOST
 from backend.core.database import get_db
 from backend.core.security import current_user, require_roles
 from backend.db.models import Asset, AssetLifecycleEvent
 from backend.schemas.lifecycle import LifecycleEventRead, LifecycleTransition
 from backend.services.audit import record_event
 from backend.services.cmdb import asset_snapshot, enqueue_asset_event
-from backend.services.lifecycle_notifications import create_lifecycle_notifications
+from backend.services.lifecycle_notifications import record_lifecycle_event
 from backend.workers.lifecycle_tasks import deliver_lifecycle_notification
 
 router = APIRouter(prefix="/assets", tags=["asset lifecycle"])
@@ -59,15 +58,18 @@ def transition_asset(
 
     now = datetime.now(UTC).isoformat()
     before = asset_snapshot(asset)
-    event = AssetLifecycleEvent(
-        id=secrets.token_urlsafe(18),
-        asset_id=asset_id,
+    event, notifications = record_lifecycle_event(
+        session,
+        asset=asset,
         action=body.action,
+        source_system="SAM",
         previous_status=asset.status,
         new_status=target,
         reason=body.reason,
-        actor_id=user["id"],
         idempotency_key=idempotency_key,
+        actor_id=user["id"],
+        correlation_id="sam:lifecycle:"
+        + hashlib.sha256(f"{asset_id}:{idempotency_key}".encode()).hexdigest()[:40],
         created_at=now,
     )
     asset.status = target
@@ -78,13 +80,7 @@ def transition_asset(
         event_type=f"asset.{body.action}ed" if body.action == "onboard" else "asset.decommissioned",
         actor_id=int(user["id"]),
         before=before,
-    )
-    session.add(event)
-    notifications = create_lifecycle_notifications(
-        session,
-        event=event,
-        asset=asset,
-        smtp_configured=bool(SMTP_HOST and SMTP_FROM),
+        correlation_id=event.correlation_id,
     )
     try:
         session.flush()

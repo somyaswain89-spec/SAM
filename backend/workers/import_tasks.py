@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 from pathlib import Path
 
 from celery.utils.log import get_task_logger
 from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from backend.core.config import UPLOAD_DIR
 from backend.core.database import SessionLocal
@@ -14,9 +16,20 @@ from backend.core.util import now
 from backend.db.models import Asset, ImportJob
 from backend.services.audit import record_event
 from backend.services.file_processing import load_rows, parse_asset_row
+from backend.services.lifecycle_notifications import record_lifecycle_event
 from backend.workers.celery_app import celery_app
 
 logger = get_task_logger(__name__)
+
+
+def _dispatch_lifecycle_notifications(session: Session) -> None:
+    notification_ids = session.info.pop("lifecycle_notification_ids", [])
+    if not notification_ids:
+        return
+    from backend.workers.lifecycle_tasks import deliver_lifecycle_notification
+
+    for notification_id in notification_ids:
+        deliver_lifecycle_notification.delay(notification_id)
 
 
 @celery_app.task(
@@ -78,6 +91,20 @@ def process_asset_import(self, job_id: str) -> dict:
                     )
                     session.add(asset)
                     session.flush()
+                    event_digest = hashlib.sha256(f"{job.id}:{asset.id}".encode()).hexdigest()
+                    record_lifecycle_event(
+                        session,
+                        asset=asset,
+                        action="create",
+                        source_system="SAM",
+                        previous_status="Unregistered",
+                        new_status=asset.status,
+                        reason=f"Asset added from CSV import job {job.id}, row {line_number}.",
+                        actor_id=job.created_by,
+                        idempotency_key=f"asset:import:{event_digest}",
+                        correlation_id=f"sam:import:{event_digest[:40]}",
+                        created_at=asset.created_at,
+                    )
                     record_event(
                         session,
                         {"id": job.created_by} if job.created_by else None,
@@ -107,6 +134,7 @@ def process_asset_import(self, job_id: str) -> dict:
                 job.rejected_rows = rejected
                 job.updated_at = now()
                 session.commit()
+                _dispatch_lifecycle_notifications(session)
         job.status = "completed_with_errors" if rejected else "completed"
         job.total_rows = processed + rejected
         job.processed_rows = processed + rejected
@@ -122,6 +150,7 @@ def process_asset_import(self, job_id: str) -> dict:
         job.updated_at = now()
         job.input_path = None
         session.commit()
+        _dispatch_lifecycle_notifications(session)
         source_path.unlink(missing_ok=True)
         logger.info(
             "asset_import_complete",
@@ -162,56 +191,4 @@ def process_asset_export(self, job_id: str) -> dict:
     try:
         job = session.get(ImportJob, job_id)
         if job is None or job.job_type != "export":
-            return {"status": "missing"}
-        job.status = "running"
-        job.task_id = self.request.id
-        job.updated_at = now()
-        session.commit()
-        assets = session.scalars(select(Asset).order_by(Asset.id)).all()
-        path = Path(job.result_path or "").resolve()
-        export_root = (UPLOAD_DIR / "exports").resolve()
-        if export_root not in path.parents:
-            raise ValueError("Export path is outside managed export storage")
-        with path.open("w", encoding="utf-8", newline="") as stream:
-            writer = csv.DictWriter(
-                stream,
-                fieldnames=[
-                    "id",
-                    "name",
-                    "kind",
-                    "classification",
-                    "owner",
-                    "environment",
-                    "criticality",
-                    "compliance",
-                    "status",
-                    "waf",
-                ],
-            )
-            writer.writeheader()
-            for asset in assets:
-                row = {key: getattr(asset, key) for key in writer.fieldnames}
-                for key, value in row.items():
-                    if isinstance(value, str) and value.startswith(("=", "+", "-", "@")):
-                        row[key] = "'" + value
-                writer.writerow(row)
-        job.status = "completed"
-        job.total_rows = len(assets)
-        job.processed_rows = len(assets)
-        job.updated_at = now()
-        session.commit()
-        return {"status": job.status, "rows": len(assets)}
-    except Exception:
-        session.rollback()
-        job = session.get(ImportJob, job_id)
-        if job:
-            job.status = "failed"
-            job.error_summary = json.dumps(
-                [{"error": "Export failed due to an unexpected processing error"}]
-            )
-            job.updated_at = now()
-            session.commit()
-        logger.exception("asset_export_failed", extra={"job_id": job_id})
-        raise
-    finally:
-        session.close()
+            return {"status": "miss

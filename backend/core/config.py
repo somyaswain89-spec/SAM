@@ -179,20 +179,4 @@ CISA_KEV_FEED_URL = os.getenv(
     "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
 )
 EPSS_API_URL = os.getenv("EPSS_API_URL", "https://api.first.org/data/v1/epss")
-CERTSPOTTER_BASE_URL = os.getenv("CERTSPOTTER_BASE_URL", "https://api.certspotter.com").rstrip("/")
-CERTSPOTTER_API_TOKEN = os.getenv("CERTSPOTTER_API_TOKEN", "")
-EXTERNAL_DISCOVERY_MAX_PAGES = min(
-    500, max(1, int(os.getenv("EXTERNAL_DISCOVERY_MAX_PAGES", "100")))
-)
-INTEGRATION_TIMEOUT_SECONDS = min(60, max(2, int(os.getenv("INTEGRATION_TIMEOUT_SECONDS", "15"))))
-INTEGRATION_MAX_PAGES = min(1000, max(1, int(os.getenv("INTEGRATION_MAX_PAGES", "100"))))
-IDEMPOTENCY_RETENTION_DAYS = min(30, max(1, int(os.getenv("IDEMPOTENCY_RETENTION_DAYS", "7"))))
-CELERY_TASK_ALWAYS_EAGER = os.getenv("CELERY_TASK_ALWAYS_EAGER", "false").lower() in {
-    "1",
-    "true",
-    "yes",
-}
-if CELERY_TASK_ALWAYS_EAGER and APP_ENV not in {"development", "test"}:
-    raise RuntimeError(
-        "CELERY_TASK_ALWAYS_EAGER is restricted to development and test environments"
-    )
+CERTSPOTTER_BASE_URL = os.getenv("CERTSPOTTER_BASE_URL", "https

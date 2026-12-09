@@ -41,6 +41,9 @@ class RiskPriorityRead(FindingRead):
     compliance: int | None = None
     riskScore: int = Field(ge=0, le=100)
     priority: Literal["P0", "P1", "P2", "P3", "P4"]
+    riskModel: str
+    riskPolicyVersion: int = Field(ge=1)
+    riskContributions: dict[str, int]
     kev: bool | None = None
     epss: float | None = None
     threatIntelSource: str | None = None
@@ -172,11 +175,15 @@ class SLAForecastItem(BaseModel):
     dueAt: str
     daysRemaining: float
     dueSource: str
+    policyVersion: int | None = None
+    warningDays: int
+    escalationTier: int = Field(ge=0)
 
 
 class SLAForecastRead(BaseModel):
     breached: list[SLAForecastItem]
     atRiskNext7Days: list[SLAForecastItem]
+    escalated: list[SLAForecastItem] = Field(default_factory=list)
     evaluatedAt: str
     forecastMethod: str
 

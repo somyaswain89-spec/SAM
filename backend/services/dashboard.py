@@ -7,16 +7,31 @@ import logging
 import math
 from datetime import UTC, datetime
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.core.util import now
-from backend.db.models import Finding
+from backend.db.models import Finding, RiskScoringPolicyVersion
 from backend.repositories.dashboard import DashboardRepository
 from backend.repositories.threat_intel import ThreatIntelRepository
 from backend.services.finding_cves import cves_by_finding_id
 
 logger = logging.getLogger("sam.dashboard")
-SEVERITY_WEIGHTS = {"Critical": 40, "High": 25, "Medium": 12, "Low": 5, "Informational": 1}
+DEFAULT_SEVERITY_WEIGHTS = {"Critical": 40, "High": 25, "Medium": 12, "Low": 5, "Informational": 1}
+DEFAULT_POLICY = {
+    "model_name": "sam-heuristic-v2",
+    "version": 1,
+    "severity_weights_json": json.dumps(DEFAULT_SEVERITY_WEIGHTS),
+    "external_exposure_points": 20,
+    "critical_asset_points": 15,
+    "kev_points": 10,
+    "epss_max_points": 10,
+    "age_week_points": 1,
+    "age_max_points": 15,
+    "priority_p1_threshold": 70,
+    "priority_p2_threshold": 45,
+    "priority_p3_threshold": 20,
+}
 
 
 def dashboard_summary(session: Session, entity: str | None = None) -> dict:
@@ -44,6 +59,25 @@ def _evidence(value: str, finding_id: str) -> dict:
         return {}
 
 
+def active_risk_policy(session: Session) -> RiskScoringPolicyVersion | dict:
+    return (
+        session.scalar(
+            select(RiskScoringPolicyVersion).where(RiskScoringPolicyVersion.active.is_(True))
+        )
+        or DEFAULT_POLICY
+    )
+
+
+def risk_policy_values(policy: RiskScoringPolicyVersion | dict) -> dict:
+    values = (
+        dict(policy)
+        if isinstance(policy, dict)
+        else {key: getattr(policy, key) for key in DEFAULT_POLICY}
+    )
+    values["severity_weights"] = json.loads(values.pop("severity_weights_json"))
+    return values
+
+
 def prioritize_findings(
     session: Session,
     *,
@@ -54,6 +88,7 @@ def prioritize_findings(
     asset_id: str | None = None,
 ) -> dict:
     scored = []
+    policy = risk_policy_values(active_risk_policy(session))
     priority_rows = DashboardRepository(session).priority_rows(
         entity, owner_id=owner_id, asset_id=asset_id
     )
@@ -107,14 +142,36 @@ def prioritize_findings(
             p0_triggers.append("CISA Known Exploited Vulnerability")
         if epss is not None and epss >= 0.90:
             p0_triggers.append("EPSS at or above 0.90")
-        score = (
-            SEVERITY_WEIGHTS.get(finding.severity, 0)
-            + (20 if asset.classification == "External facing" else 0)
-            + (15 if asset.criticality == "Critical" else 0)
-            + (kev_points or 0)
-            + (epss_points or 0)
-            + _age_points(finding.first_seen or finding.created_at)
+        exposure_known = asset.classification in {"Internal facing", "External facing"}
+        criticality_known = bool(asset.criticality)
+        severity_points = policy["severity_weights"].get(finding.severity, 0)
+        exposure_points = (
+            policy["external_exposure_points"]
+            if exposure_known and asset.classification == "External facing"
+            else 0
         )
+        criticality_points = (
+            policy["critical_asset_points"]
+            if criticality_known and asset.criticality == "Critical"
+            else 0
+        )
+        kev_points = policy["kev_points"] if kev is True else (0 if kev is False else None)
+        epss_points = (
+            int(min(1.0, max(0.0, epss)) * policy["epss_max_points"]) if epss is not None else None
+        )
+        age_points = min(
+            policy["age_max_points"],
+            _age_points(finding.first_seen or finding.created_at) * policy["age_week_points"],
+        )
+        contributions = {
+            "severity": severity_points,
+            "externalExposure": exposure_points,
+            "criticalAsset": criticality_points,
+            "kev": kev_points or 0,
+            "epss": epss_points or 0,
+            "age": age_points,
+        }
+        score = sum(contributions.values())
         row = {column.name: getattr(finding, column.name) for column in Finding.__table__.columns}
         row["evidence"] = evidence
         row.update(
@@ -126,15 +183,18 @@ def prioritize_findings(
                 "classification": asset.classification,
                 "compliance": asset.compliance,
                 "riskScore": 100 if p0_triggers else min(score, 100),
+                "riskModel": policy["model_name"],
+                "riskPolicyVersion": policy["version"],
+                "riskContributions": contributions,
                 "priority": (
                     "P0"
                     if p0_triggers
                     else "P1"
-                    if score >= 70
+                    if score >= policy["priority_p1_threshold"]
                     else "P2"
-                    if score >= 45
+                    if score >= policy["priority_p2_threshold"]
                     else "P3"
-                    if score >= 20
+                    if score >= policy["priority_p3_threshold"]
                     else "P4"
                 ),
                 "kev": kev,
@@ -145,47 +205,4 @@ def prioritize_findings(
                     else ("finding evidence" if "kev" in evidence or "epss" in evidence else None)
                 ),
                 "riskFactors": {
-                    "severity": finding.severity,
-                    "externalFacing": asset.classification == "External facing",
-                    "criticalAsset": asset.criticality == "Critical",
-                    "kev": kev,
-                    "epss": epss,
-                    "epssPoints": epss_points,
-                    "kevPoints": kev_points,
-                    "p0Triggers": p0_triggers,
-                    "unknownFactors": [
-                        name for name, value in (("KEV", kev), ("EPSS", epss)) if value is None
-                    ],
-                    "threatIntelSource": (
-                        "CISA KEV / FIRST EPSS"
-                        if intel
-                        else (
-                            "finding evidence" if "kev" in evidence or "epss" in evidence else None
-                        )
-                    ),
-                },
-                "riskExplanation": (
-                    ("Emergency P0: " + "; ".join(p0_triggers) + ". ") if p0_triggers else ""
-                )
-                + (
-                    f"Severity {finding.severity}; "
-                    f"{'external exposure; ' if asset.classification == 'External facing' else ''}"
-                    f"{'critical asset; ' if asset.criticality == 'Critical' else ''}"
-                    f"{('KEV +10; ' if kev is True else 'KEV not listed; ' if kev is False else 'KEV unknown; ')}"
-                    f"{('EPSS +' + str(epss_points) + '; ') if epss_points is not None else 'EPSS unknown; '}"
-                    f"age contribution {_age_points(finding.first_seen or finding.created_at)}"
-                ),
-            }
-        )
-        scored.append(row)
-    sorted_rows = sorted(
-        scored, key=lambda item: (-item["riskScore"], item["due_at"] or "9999", item["id"])
-    )
-    total = len(sorted_rows)
-    items = sorted_rows[offset : offset + limit]
-    return {
-        "items": items,
-        "total": total,
-        "sortRule": "riskScore desc, due date asc, finding ID asc",
-        "scoreModel": "sam-heuristic-v2: known factors only; missing EPSS/KEV are reported unknown and contribute no points; not a calibrated probability",
-    }
+           

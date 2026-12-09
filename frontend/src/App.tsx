@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { ReactNode } from 'react';
 import { Link, Navigate, NavLink, Outlet, Route, Routes, useNavigate } from 'react-router-dom';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -22,6 +23,7 @@ import { ExposurePage } from './pages/ExposurePage';
 import { OwnerPage } from './pages/OwnerPage';
 import { AttackPathsPage } from './pages/AttackPathsPage';
 import { CompliancePage } from './pages/CompliancePage';
+import { LifecycleNotificationsPage } from './pages/LifecycleNotificationsPage';
 
 const nav = [
   { to: '/', label: 'Overview', icon: '◫' },
@@ -31,6 +33,7 @@ const nav = [
   { to: '/compliance', label: 'Compliance', icon: '✓' },
   { to: '/exposure', label: 'Attack surface', icon: '◎' },
   { to: '/attack-paths', label: 'Attack paths', icon: '⌘' },
+  { to: '/lifecycle-notifications', label: 'Lifecycle notifications', icon: '✉' },
   { to: '/threats', label: 'Threat intelligence', icon: '⚑' },
   { to: '/analyst', label: 'AI security analyst', icon: '✳' },
   { to: '/governance', label: 'Governance', icon: '▤' },
@@ -77,7 +80,7 @@ function Layout() {
   const navigate = useNavigate();
   const visibleNav = user?.role === 'application_owner'
     ? [{ to: '/owner', label: 'My assets', icon: '⌂' }, { to: '/analyst', label: 'AI security analyst', icon: '✦' }]
-    : nav;
+    : nav.filter((item) => item.to !== '/lifecycle-notifications' || ['admin', 'security_admin', 'analyst'].includes(user?.role ?? ''));
   return <div className="app-shell">
     <aside className="sidebar"><Brand /><div className="nav-label">{user?.role === 'application_owner' ? 'APPLICATION OWNER' : 'WORKSPACE'}</div><nav>{user?.role === 'application_owner' ? visibleNav.map((item) => <NavLink key={item.to} to={item.to}><span>{item.icon}</span>{item.label}</NavLink>) : visibleNav.slice(0, 8).map((item) => <NavLink key={item.to} to={item.to} end={item.to === '/'}><span>{item.icon}</span>{item.label}</NavLink>)}</nav>{user?.role !== 'application_owner' && <><div className="nav-label">OPERATIONS</div><nav>{visibleNav.slice(8).map((item) => <NavLink key={item.to} to={item.to}><span>{item.icon}</span>{item.label}</NavLink>)}{user?.role === 'admin' && <NavLink to="/users"><span>♙</span>User administration</NavLink>}</nav></>}<div className="side-bottom"><span className="status-dot" />API-connected view<br /><small>{user?.role} account · read only</small></div></aside>
     <main className="main"><header className="topbar"><span>Security workspace <b>/</b> SAM</span><div className="user-menu"><span className="avatar">{user?.email.slice(0, 1).toUpperCase()}</span><span>{user?.email}</span><button className="link-button" onClick={async () => { try { await signOut(); } finally { navigate('/login', { replace: true }); } }}>Sign out</button></div></header><div className="content"><Outlet /></div></main>
@@ -88,6 +91,11 @@ function Protected() {
   const { user, loading } = useAuth();
   if (loading) return <div className="boot-loading">Connecting to SAM…</div>;
   return user ? <Layout /> : <Navigate to="/login" replace />;
+}
+
+function RoleProtected({ roles, children }: { roles: string[]; children: ReactNode }) {
+  const { user } = useAuth();
+  return user && roles.includes(user.role) ? <>{children}</> : <Navigate to="/" replace />;
 }
 
 function PageNotFound() { return <><PageHeader title="Page not found" description="This SAM route is not available." /><NavLink to="/">Return to overview</NavLink></>; }
@@ -106,16 +114,7 @@ export function App() {
       <Route path="/compliance" element={<CompliancePage />} />
       <Route path="/exposure" element={<ExposurePage />} />
       <Route path="/attack-paths" element={<AttackPathsPage />} />
+      <Route path="/lifecycle-notifications" element={<RoleProtected roles={['admin', 'security_admin', 'analyst']}><LifecycleNotificationsPage /></RoleProtected>} />
       <Route path="/threats" element={<ThreatsPage />} />
       <Route path="/analyst" element={<AnalystPage />} />
-      <Route path="/governance" element={<GovernancePage />} />
-      <Route path="/workflows" element={<WorkflowsPage />} />
-      <Route path="/containment" element={<ContainmentPage />} />
-      <Route path="/integrations" element={<IntegrationsPage />} />
-      <Route path="/users" element={<UsersPage />} />
-      <Route path="/reports" element={<DataFeaturePage title="Executive report" description="Generate a current report from persisted SAM records." endpoint="/reports/executive" />} />
-      <Route path="/audit" element={<DataFeaturePage title="Audit log" description="Security events and chain integrity verification." endpoint="/audit" />} />
-      <Route path="*" element={<PageNotFound />} />
-    </Route>
-  </Routes>;
-}
+      <Route path="/governance" element={<GovernanceP

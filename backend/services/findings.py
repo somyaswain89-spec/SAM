@@ -10,6 +10,7 @@ from backend.db.models import Finding, FindingCVE
 from backend.repositories.findings import FindingRepository
 from backend.services.audit import record_event
 from backend.services.finding_cves import cves_by_finding_id, replace_finding_cves
+from backend.services.sla import apply_sla_policy
 
 
 class FindingNotFound(Exception):
@@ -81,8 +82,11 @@ def upsert_finding(session: Session, body, actor: dict) -> dict:
     if finding is None:
         finding = Finding(id=body.id, created_at=values["updated_at"], **values)
         session.add(finding)
+        apply_sla_policy(session, finding)
     else:
         for key, value in values.items():
+            if key == "due_at" and value is None and finding.due_at:
+                continue
             setattr(finding, key, value)
     stored_cves = replace_finding_cves(session, finding, linked_cves)
     session.flush()

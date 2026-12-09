@@ -1,11 +1,18 @@
 import json
+import secrets
 
 import pytest
 from conftest import QA_PASSWORD
 from sqlalchemy import select
 
 from backend.core.database import SessionLocal
-from backend.db.models import Asset, DiscoveredExternalAsset, ExternalDiscoveryRun
+from backend.db.models import (
+    Asset,
+    AssetLifecycleEvent,
+    DiscoveredExternalAsset,
+    ExternalDiscoveryRun,
+    LifecycleNotification,
+)
 from backend.integrations.base import IntegrationError
 from backend.integrations.certspotter import CertificateIssuance, CertSpotterAdapter
 from backend.schemas.exposure import ExternalDiscoveryTargetCreate, normalize_domain
@@ -44,7 +51,7 @@ def test_certspotter_paginates_and_expands_sans(monkeypatch):
         return b"[]"
 
     monkeypatch.setattr("backend.integrations.certspotter.request_bytes", fake_request)
-    fixture_credential = "secret-test-token"
+    fixture_credential = secrets.token_urlsafe(32)
     pages = list(
         CertSpotterAdapter(api_token=fixture_credential).iter_issuance_pages("example.com")
     )
@@ -52,12 +59,12 @@ def test_certspotter_paginates_and_expands_sans(monkeypatch):
     assert pages[0][0].issuance_id == "issuance-1"
     assert pages[0][0].dns_names == ("*.example.com", "api.example.com", "outside.test")
     assert "after=issuance-1" in requests[1][0]
-    assert requests[0][1]["Authorization"] == "Bearer secret-test-token"
+    assert requests[0][1]["Authorization"] == f"Bearer {fixture_credential}"
     assert "expand=dns_names" in requests[0][0]
 
 
 def test_certspotter_rejects_bad_schema_and_page_limit(monkeypatch):
-    fixture_credential = "fixture-only-value"
+    fixture_credential = secrets.token_urlsafe(32)
     monkeypatch.setattr("backend.integrations.certspotter.request_bytes", lambda *_a, **_k: b"{}")
     with pytest.raises(IntegrationError, match="unexpected response schema"):
         list(CertSpotterAdapter(api_token=fixture_credential).iter_issuance_pages("example.com"))
@@ -114,28 +121,28 @@ def test_discovery_requires_provider_credentials(client, auth):
 def test_discovery_mutations_are_role_checked_and_reactivation_requires_new_attestation(
     client, auth
 ):
-    viewer = client.post(
+    auditor = client.post(
         "/api/v1/auth/users",
-        headers={**auth, "Idempotency-Key": "discovery-viewer-create-0001"},
+        headers={**auth, "Idempotency-Key": "discovery-auditor-create-0001"},
         json={
-            "email": "discovery-viewer@sam.local",
+            "email": "discovery-auditor@sam.local",
             "password": QA_PASSWORD,
-            "role": "viewer",
+            "role": "auditor",
         },
     )
-    assert viewer.status_code == 201
+    assert auditor.status_code == 201
     login = client.post(
         "/api/v1/auth/login",
-        json={"email": "discovery-viewer@sam.local", "password": QA_PASSWORD},
+        json={"email": "discovery-auditor@sam.local", "password": QA_PASSWORD},
     )
-    viewer_auth = {"Authorization": "Bearer " + login.json()["access_token"]}
-    assert client.get("/api/v1/exposure/discovery/targets", headers=viewer_auth).status_code == 200
+    auditor_auth = {"Authorization": "Bearer " + login.json()["access_token"]}
+    assert client.get("/api/v1/exposure/discovery/targets", headers=auditor_auth).status_code == 200
     denied = client.post(
         "/api/v1/exposure/discovery/targets",
-        headers={**viewer_auth, "Idempotency-Key": "discovery-viewer-target-0001"},
+        headers={**auditor_auth, "Idempotency-Key": "discovery-auditor-target-0001"},
         json={
             "domain": "unauthorized.example.com",
-            "authorization_note": "Viewer should not be allowed to register this domain.",
+            "authorization_note": "Auditor should not be allowed to register this domain.",
             "authorization_confirmed": True,
         },
     )
@@ -191,59 +198,4 @@ def test_passive_discovery_persists_candidates_and_promotion(client, auth):
             yield (
                 CertificateIssuance(
                     issuance_id="ct-1",
-                    dns_names=("api.example.net", "*.example.net", "out.of.scope.invalid"),
-                    not_before="2026-10-01T00:00:00Z",
-                    not_after="2027-10-01T00:00:00Z",
-                    revoked=False,
-                    cert_sha256="f" * 64,
-                    issuer="Fixture CA",
-                ),
-            )
-
-    with SessionLocal() as session:
-        target = create_target(session, target_body, actor)
-        run = create_run(session, target["id"], actor)
-        session.commit()
-        result = run_discovery(session, run["id"], FixtureAdapter())
-        assert result["status"] == "completed"
-        discovered = client.get(
-            "/api/v1/exposure/discovery/candidates?target_id=" + target["id"], headers=auth
-        )
-        assert discovered.status_code == 200
-        items = discovered.json()["items"]
-        assert {item["hostname"] for item in items} == {"api.example.net", "*.example.net"}
-        assert all(item["status"] == "pending_review" for item in items)
-        assert all(
-            item["evidence"]["discovery_method"] == "passive_certificate_transparency"
-            for item in items
-        )
-
-        promoted = review_candidate(
-            session, items[0]["id"], "accept", "Owner verified host.", actor
-        )
-        assert promoted["status"] == "accepted"
-        assert promoted["asset_id"]
-        asset = session.get(Asset, promoted["asset_id"])
-        assert asset is not None
-        assert asset.kind == "Website"
-        assert asset.classification == "External facing"
-        assert asset.status == "Pending Verification"
-        assert asset.source == "certspotter"
-        stored_run = session.scalar(
-            select(ExternalDiscoveryRun).where(ExternalDiscoveryRun.id == run["id"])
-        )
-        assert stored_run is not None
-        assert stored_run.status == "completed"
-
-        second_run = create_run(session, target["id"], actor)
-        session.commit()
-        run_discovery(session, second_run["id"], FixtureAdapter())
-        candidate = session.scalar(
-            select(DiscoveredExternalAsset).where(DiscoveredExternalAsset.id == items[0]["id"])
-        )
-        assert candidate is not None
-        assert candidate.status == "accepted"
-        assert (
-            session.scalar(select(Asset.id).where(Asset.id == promoted["asset_id"]))
-            == promoted["asset_id"]
-        )
+                    dns_names=("api.example.net", "*.

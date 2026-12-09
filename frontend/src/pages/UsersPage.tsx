@@ -7,14 +7,14 @@ import { api } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { LoadError, Loading, PageHeader, Panel } from '../components/Panel';
 
-type Role = 'admin' | 'security_admin' | 'analyst' | 'auditor' | 'viewer' | 'application_owner';
+type Role = 'admin' | 'security_admin' | 'analyst' | 'auditor' | 'application_owner';
 type UserRecord = { id: number; email: string; role: Role; active: boolean };
 type UserPageResult = { items: UserRecord[]; total: number; limit: number; offset: number };
 
 const createSchema = z.object({
   email: z.string().email('Enter a valid work email'),
   password: z.string().min(12, 'Use at least 12 characters').max(256),
-  role: z.enum(['admin', 'security_admin', 'analyst', 'auditor', 'viewer', 'application_owner']),
+  role: z.enum(['admin', 'security_admin', 'analyst', 'auditor', 'application_owner']),
 });
 type CreateValues = z.infer<typeof createSchema>;
 
@@ -74,7 +74,7 @@ export function UsersPage() {
       <form className="form-grid" onSubmit={handleSubmit((values) => { setNotice(''); create.mutate(values); })} noValidate>
         <label>Work email<input type="email" autoComplete="email" {...register('email')} aria-invalid={!!errors.email} />{errors.email && <small className="field-error">{errors.email.message}</small>}</label>
         <label>Temporary password<input type="password" autoComplete="new-password" {...register('password')} aria-invalid={!!errors.password} />{errors.password && <small className="field-error">{errors.password.message}</small>}</label>
-        <label>Role<select {...register('role')}><option value="analyst">Analyst</option><option value="viewer">Viewer</option><option value="auditor">Auditor</option><option value="security_admin">Security administrator</option><option value="admin">Administrator</option></select></label>
+        <label>Role<select {...register('role')}><option value="analyst">Analyst</option><option value="application_owner">Application Owner</option><option value="auditor">Auditor</option><option value="security_admin">Security administrator</option><option value="admin">Administrator</option></select></label>
         <div className="form-actions"><button className="primary" disabled={create.isPending}>{create.isPending ? 'Creating…' : 'Create account'}</button></div>
         {create.error && <div className="notice error" role="alert">{create.error.message}</div>}
       </form>
@@ -88,7 +88,7 @@ export function UsersPage() {
             const selectedRole = roleDrafts[account.id] ?? account.role;
             return <tr key={account.id}>
             <td>{account.email}{account.id === user.id && <span className="pill">You</span>}</td>
-            <td><select aria-label={`Role for ${account.email}`} value={selectedRole} disabled={account.id === user.id || setRole.isPending} onChange={(event) => setRoleDrafts((drafts) => ({ ...drafts, [account.id]: event.target.value as Role }))}><option value="analyst">Analyst</option><option value="viewer">Viewer</option><option value="auditor">Auditor</option><option value="security_admin">Security administrator</option><option value="admin">Administrator</option></select>{selectedRole !== account.role && <button className="secondary" disabled={setRole.isPending} onClick={() => { setNotice(''); setOperationError(''); setRole.mutate({ id: account.id, role: selectedRole }); }}>Save role</button>}</td>
+            <td><select aria-label={`Role for ${account.email}`} value={selectedRole} disabled={account.id === user.id || setRole.isPending} onChange={(event) => setRoleDrafts((drafts) => ({ ...drafts, [account.id]: event.target.value as Role }))}><option value="analyst">Analyst</option><option value="application_owner">Application Owner</option><option value="auditor">Auditor</option><option value="security_admin">Security administrator</option><option value="admin">Administrator</option></select>{selectedRole !== account.role && <button className="secondary" disabled={setRole.isPending} onClick={() => { setNotice(''); setOperationError(''); setRole.mutate({ id: account.id, role: selectedRole }); }}>Save role</button>}</td>
             <td><span className={`pill ${account.active ? '' : 'status-inactive'}`}>{account.active ? 'Active' : 'Inactive'}</span></td>
             <td><button className={account.active ? 'secondary' : 'primary'} disabled={setActive.isPending || (account.id === user.id && account.active)} onClick={() => { setNotice(''); setOperationError(''); setActive.mutate({ id: account.id, active: !account.active }); }}>{account.active ? 'Deactivate' : 'Reactivate'}</button></td>
           </tr>;

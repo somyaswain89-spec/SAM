@@ -12,6 +12,9 @@ class LifecycleEventRead(BaseModel):
     id: str
     asset_id: str
     action: str
+    source_system: str = "SAM"
+    correlation_id: str | None = None
+    idempotency_key: str
     previous_status: str
     new_status: str
     reason: str

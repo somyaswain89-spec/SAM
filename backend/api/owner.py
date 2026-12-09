@@ -8,9 +8,10 @@ from sqlalchemy.orm import Session, selectinload
 
 from backend.core.database import get_db
 from backend.core.security import current_user
-from backend.db.models import Asset, AssetLifecycleEvent, Finding, LifecycleNotification
+from backend.db.models import Asset, AssetLifecycleEvent, Finding
 from backend.services.assets import serialize_asset
 from backend.services.dashboard import prioritize_findings
+from backend.services.lifecycle_notifications import list_lifecycle_notifications
 
 router = APIRouter(prefix="/owner", tags=["application owner portal"])
 
@@ -131,18 +132,14 @@ def owner_notifications(
     user=Depends(current_user),
     session: Session = Depends(get_db),
 ):
-    rows = session.scalars(
-        select(LifecycleNotification)
-        .join(Asset, Asset.id == LifecycleNotification.asset_id)
-        .where(
-            Asset.assigned_owner_user_id == user["id"],
-            LifecycleNotification.recipient == user["email"],
-        )
-        .order_by(LifecycleNotification.created_at.desc(), LifecycleNotification.id)
-        .limit(limit)
-        .offset(offset)
-    ).all()
-    return {"items": rows, "limit": limit, "offset": offset, "readOnly": True}
+    page = list_lifecycle_notifications(
+        session,
+        limit=min(limit, 100),
+        offset=offset,
+        owner_id=int(user["id"]),
+        owner_email=user["email"],
+    )
+    return {**page, "readOnly": True}
 
 
 @router.get("/assets")

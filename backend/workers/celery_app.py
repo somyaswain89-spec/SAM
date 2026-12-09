@@ -52,5 +52,9 @@ celery_app.conf.update(
             "task": "sam.recover_cmdb_outbox",
             "schedule": 60.0,
         },
+        "lifecycle-notification-recovery": {
+            "task": "sam.recover_lifecycle_notifications",
+            "schedule": 60.0,
+        },
     },
 )

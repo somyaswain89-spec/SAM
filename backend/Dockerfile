@@ -12,6 +12,7 @@ COPY pyproject.toml uv.lock /app/
 RUN pip install --no-cache-dir uv==0.13.9 \
     && uv sync --locked --no-dev --no-install-project
 COPY backend /app/backend
+COPY scripts/provision-staging-accounts.py /app/scripts/provision-staging-accounts.py
 COPY alembic.ini /app/alembic.ini
 RUN mkdir -p /app/uploads && chown -R sam:sam /app
 USER sam
