@@ -184,7 +184,7 @@ def create_app() -> FastAPI:
             "Idempotency-Key",
             "X-CSRF-Token",
         ],
-        expose_headers=["X-Request-ID"],
+        expose_headers=["X-Request-ID", "Content-Disposition"],
     )
 
     for router in routers:

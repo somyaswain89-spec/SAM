@@ -97,7 +97,7 @@ test('requester and independent approver complete a persisted governance excepti
   );
   await page.getByRole('button', { name: 'Sign in' }).click();
   const adminSession = await (await adminLoginResponse).json() as { access_token: string };
-  const createdUser = await page.request.post('http://127.0.0.1:5173/api/v1/auth/users', {
+  const createdUser = await page.request.post(new URL('/api/v1/auth/users', page.url()).href, {
     headers: { Authorization: `Bearer ${adminSession.access_token}`, 'Idempotency-Key': 'e2e-governance-user-create-0001' },
     data: { email: 'governance-e2e@sam.local', password: governancePassword, role: 'analyst' },
   });
@@ -266,6 +266,8 @@ test('administrator can create, deactivate, and restore a user account', async (
   await page.getByLabel('Email address').fill(email);
   await page.getByLabel('Password').fill(temporaryUserPassword);
   await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole('link', { name: 'Lifecycle notifications' })).toHaveCount(0);
   await page.goto('/lifecycle-notifications');
   await expect(page.getByRole('heading', { name: 'Security overview' })).toBeVisible();
