@@ -155,4 +155,5 @@ def downgrade() -> None:
     op.drop_index("ix_cmdb_sync_events_provider_created", table_name="cmdb_sync_events")
     op.drop_index("ix_cmdb_sync_events_asset_created", table_name="cmdb_sync_events")
     op.drop_index("ix_cmdb_sync_events_status_next", table_name="cmdb_sync_events")
-    op.drop_index("ix_cmdb_sync_events_status", table
+    op.drop_index("ix_cmdb_sync_events_status", table_name="cmdb_sync_events")
+    op.drop_table("cmdb_sync_events")

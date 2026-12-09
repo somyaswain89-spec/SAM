@@ -205,4 +205,58 @@ def prioritize_findings(
                     else ("finding evidence" if "kev" in evidence or "epss" in evidence else None)
                 ),
                 "riskFactors": {
-           
+                    "severity": finding.severity,
+                    "externalFacing": asset.classification == "External facing",
+                    "criticalAsset": asset.criticality == "Critical",
+                    "kev": kev,
+                    "epss": epss,
+                    "epssPoints": epss_points,
+                    "kevPoints": kev_points,
+                    "p0Triggers": p0_triggers,
+                    "unknownFactors": [
+                        name
+                        for name, value in (
+                            ("KEV", kev),
+                            ("EPSS", epss),
+                            ("Exposure classification", exposure_known),
+                            ("Asset criticality", criticality_known),
+                        )
+                        if value is None or value is False
+                    ],
+                    "threatIntelSource": (
+                        "CISA KEV / FIRST EPSS"
+                        if intel
+                        else (
+                            "finding evidence" if "kev" in evidence or "epss" in evidence else None
+                        )
+                    ),
+                },
+                "riskExplanation": (
+                    ("Emergency P0: " + "; ".join(p0_triggers) + ". ") if p0_triggers else ""
+                )
+                + (
+                    f"Severity {finding.severity} +{severity_points}; "
+                    f"{'external exposure +' + str(exposure_points) + '; ' if exposure_points else ''}"
+                    f"{'critical asset +' + str(criticality_points) + '; ' if criticality_points else ''}"
+                    f"{('KEV +' + str(kev_points) + '; ' if kev is True else 'KEV not listed; ' if kev is False else 'KEV unknown; ')}"
+                    f"{('EPSS +' + str(epss_points) + '; ') if epss_points is not None else 'EPSS unknown; '}"
+                    f"age contribution {age_points}"
+                ),
+            }
+        )
+        scored.append(row)
+    sorted_rows = sorted(
+        scored, key=lambda item: (-item["riskScore"], item["due_at"] or "9999", item["id"])
+    )
+    total = len(sorted_rows)
+    items = sorted_rows[offset : offset + limit]
+    return {
+        "items": items,
+        "total": total,
+        "sortRule": "riskScore desc, due date asc, finding ID asc",
+        "scoreModel": (
+            f"{policy['model_name']} v{policy['version']}: known factors only; missing "
+            "EPSS/KEV and asset attributes are reported unknown and contribute no points; "
+            "not a calibrated probability"
+        ),
+    }

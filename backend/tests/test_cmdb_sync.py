@@ -190,3 +190,64 @@ def test_signed_cmdb_webhook_is_idempotent_and_updates_asset(client, auth, monke
             {
                 "event_id": event_id,
                 "event_type": event_type,
+                "external_id": "0123456789abcdef0123456789abcdef",
+                "table": "cmdb_ci_server",
+                "data": {"install_status": install_status},
+            },
+            separators=(",", ":"),
+        ).encode()
+        accepted_event = client.post(
+            "/api/v1/integrations/cmdb/webhook",
+            content=lifecycle_payload,
+            headers=_signed_headers(secret, lifecycle_payload),
+        )
+        assert accepted_event.status_code == 202
+        assert deliver_cmdb_event.run(accepted_event.json()["id"])["status"] == "succeeded"
+        with SessionLocal() as session:
+            current_asset = session.scalar(
+                select(Asset).where(Asset.source_id == "0123456789abcdef0123456789abcdef")
+            )
+            recorded = session.scalar(
+                select(AssetLifecycleEvent).where(
+                    AssetLifecycleEvent.idempotency_key == f"cmdb:{accepted_event.json()['id']}"
+                )
+            )
+            assert current_asset is not None and current_asset.status == expected_status
+            assert recorded is not None and recorded.action == expected_action
+            assert recorded.source_system == "CMDB"
+        lifecycle_history = client.get(
+            f"/api/v1/lifecycle-notifications?q=CMDB independently changed name&action={expected_action}",
+            headers=auth,
+        )
+        assert lifecycle_history.status_code == 200
+        assert any(
+            item["event_action"] == expected_action
+            and item["source_system"] == "CMDB"
+            and item["cmdb_sync_status"] == "succeeded"
+            for item in lifecycle_history.json()["items"]
+        )
+
+
+def test_cmdb_webhook_rejects_invalid_signature_and_replayed_timestamp(client, monkeypatch):
+    import backend.api.integrations as integrations_api
+
+    monkeypatch.setattr(integrations_api, "CMDB_PROVIDER", "sandbox")
+    monkeypatch.setattr(integrations_api, "CMDB_INBOUND_ENABLED", True)
+    monkeypatch.setattr(integrations_api, "CMDB_WEBHOOK_SECRET", secrets.token_urlsafe(48))
+    payload = (
+        b'{"event_id":"snow-event-1","event_type":"asset.updated","external_id":"a","data":{}}'
+    )
+    response = client.post(
+        "/api/v1/integrations/cmdb/webhook",
+        content=payload,
+        headers={"X-CMDB-Timestamp": str(int(time.time())), "X-CMDB-Signature": "sha256=bad"},
+    )
+    assert response.status_code == 401
+
+    stale = str(int(time.time()) - 600)
+    response = client.post(
+        "/api/v1/integrations/cmdb/webhook",
+        content=payload,
+        headers={"X-CMDB-Timestamp": stale, "X-CMDB-Signature": "sha256=bad"},
+    )
+    assert response.status_code == 401

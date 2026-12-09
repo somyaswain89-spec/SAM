@@ -198,4 +198,74 @@ def test_passive_discovery_persists_candidates_and_promotion(client, auth):
             yield (
                 CertificateIssuance(
                     issuance_id="ct-1",
-                    dns_names=("api.example.net", "*.
+                    dns_names=("api.example.net", "*.example.net", "out.of.scope.invalid"),
+                    not_before="2026-10-01T00:00:00Z",
+                    not_after="2027-10-01T00:00:00Z",
+                    revoked=False,
+                    cert_sha256="f" * 64,
+                    issuer="Fixture CA",
+                ),
+            )
+
+    with SessionLocal() as session:
+        target = create_target(session, target_body, actor)
+        run = create_run(session, target["id"], actor)
+        session.commit()
+        result = run_discovery(session, run["id"], FixtureAdapter())
+        assert result["status"] == "completed"
+        discovered = client.get(
+            "/api/v1/exposure/discovery/candidates?target_id=" + target["id"], headers=auth
+        )
+        assert discovered.status_code == 200
+        items = discovered.json()["items"]
+        assert {item["hostname"] for item in items} == {"api.example.net", "*.example.net"}
+        assert all(item["status"] == "pending_review" for item in items)
+        assert all(
+            item["evidence"]["discovery_method"] == "passive_certificate_transparency"
+            for item in items
+        )
+
+        promoted = review_candidate(
+            session, items[0]["id"], "accept", "Owner verified host.", actor
+        )
+        assert promoted["status"] == "accepted"
+        assert promoted["asset_id"]
+        asset = session.get(Asset, promoted["asset_id"])
+        assert asset is not None
+        assert asset.kind == "Website"
+        assert asset.classification == "External facing"
+        assert asset.status == "Pending Verification"
+        assert asset.source == "certspotter"
+        lifecycle = session.scalar(
+            select(AssetLifecycleEvent).where(AssetLifecycleEvent.asset_id == asset.id)
+        )
+        assert lifecycle is not None and lifecycle.action == "create"
+        assert lifecycle.source_system == "SAM"
+        assert lifecycle.previous_status == "Unregistered"
+        assert lifecycle.new_status == "Pending Verification"
+        assert (
+            session.scalar(
+                select(LifecycleNotification.id).where(
+                    LifecycleNotification.event_id == lifecycle.id
+                )
+            )
+            is not None
+        )
+        stored_run = session.scalar(
+            select(ExternalDiscoveryRun).where(ExternalDiscoveryRun.id == run["id"])
+        )
+        assert stored_run is not None
+        assert stored_run.status == "completed"
+
+        second_run = create_run(session, target["id"], actor)
+        session.commit()
+        run_discovery(session, second_run["id"], FixtureAdapter())
+        candidate = session.scalar(
+            select(DiscoveredExternalAsset).where(DiscoveredExternalAsset.id == items[0]["id"])
+        )
+        assert candidate is not None
+        assert candidate.status == "accepted"
+        assert (
+            session.scalar(select(Asset.id).where(Asset.id == promoted["asset_id"]))
+            == promoted["asset_id"]
+        )

@@ -215,4 +215,44 @@ class ServiceNowCMDBAdapter:
             if sam_field in asset and asset[sam_field] is not None
         }
         fields[CMDB_CORRELATION_FIELD] = correlation_id
-        if externa
+        if external_id:
+            url = self._url(table + "/" + external_id)
+            response = _decode_result(
+                request_bytes(
+                    url,
+                    headers=self._headers(),
+                    timeout=INTEGRATION_TIMEOUT_SECONDS,
+                    method="PATCH",
+                    data=json.dumps(fields, separators=(",", ":")).encode(),
+                )
+            )
+            result = response.get("result")
+            if isinstance(result, dict) and result.get("sys_id"):
+                return str(result["sys_id"])
+            return external_id
+
+        # A retry after an ambiguous POST first reconciles the unique SAM correlation ID.
+        existing = self._find_by_correlation(table, correlation_id)
+        if existing:
+            return existing
+        response = _decode_result(
+            request_bytes(
+                self._url(table),
+                headers=self._headers(),
+                timeout=INTEGRATION_TIMEOUT_SECONDS,
+                method="POST",
+                data=json.dumps(fields, separators=(",", ":")).encode(),
+            )
+        )
+        result = response.get("result")
+        if not isinstance(result, dict) or not result.get("sys_id"):
+            raise IntegrationError("ServiceNow CMDB did not confirm the created record")
+        return str(result["sys_id"])
+
+
+def get_cmdb_adapter(session: Session) -> CMDBAdapter:
+    if CMDB_PROVIDER == "sandbox":
+        return SandboxCMDBAdapter(session)
+    if CMDB_PROVIDER == "servicenow":
+        return ServiceNowCMDBAdapter(session=session)
+    raise IntegrationError("No CMDB provider is configured")

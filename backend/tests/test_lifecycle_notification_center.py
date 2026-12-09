@@ -200,4 +200,72 @@ def test_local_qa_role_provisioning_is_repeatable_and_private(tmp_path: Path, cl
             "/api/v1/auth/login",
             json={"email": account["email"], "password": account["password"]},
         )
-        a
+        assert login.status_code == 200
+        assert login.json()["user"]["role"] == account["role"]
+    with SessionLocal() as session:
+        owner = session.scalar(select(User).where(User.email == "application-owner@sam.local"))
+        assert owner is not None and owner.active and owner.role == "application_owner"
+        assigned = session.scalars(
+            select(Asset.id).where(Asset.assigned_owner_user_id == owner.id)
+        ).all()
+        assert set(assigned) >= {"WEB-1042", "WEB-1048", "SRV-2201", "SRV-2233"}
+
+
+def test_staging_role_provisioning_is_explicit_repeatable_and_private(
+    tmp_path: Path, monkeypatch, client
+):
+    import backend.qa.staging_accounts as staging_accounts
+
+    monkeypatch.setattr(
+        staging_accounts,
+        "DATABASE_URL",
+        "postgresql+psycopg://staging-user:masked@localhost/sam_staging",
+    )
+    local_path = tmp_path / "local" / "roles.json"
+    provision_local_qa_accounts(local_path, QA_PASSWORD)
+    with SessionLocal() as session:
+        session.add(
+            Asset(
+                id="STAGING-OWNER-ASSET",
+                name="staging-owner.example.test",
+                kind="Website",
+                created_at=now(),
+                updated_at=now(),
+            )
+        )
+        session.commit()
+    credentials_path = tmp_path / "staging" / "roles.json"
+    first = staging_accounts.provision_staging_accounts(
+        credentials_path,
+        owner_asset_ids=("STAGING-OWNER-ASSET",),
+    )
+    second = staging_accounts.provision_staging_accounts(credentials_path)
+    assert (
+        first
+        == second
+        == [{"email": email, "role": role} for email, role in staging_accounts.STAGING_ROLES]
+    )
+    assert stat.S_IMODE(credentials_path.stat().st_mode) == 0o600
+    staging_passwords = [
+        item["password"] for item in json.loads(credentials_path.read_text())["accounts"]
+    ]
+    staging_data = json.loads(credentials_path.read_text())["accounts"]
+    assert len(staging_passwords) == len(set(staging_passwords)) == 5
+    for account in staging_data:
+        login = client.post(
+            "/api/v1/auth/login",
+            json={"email": account["email"], "password": account["password"]},
+        )
+        assert login.status_code == 200
+        assert login.json()["user"]["role"] == account["role"]
+    local_passwords = [item["password"] for item in json.loads(local_path.read_text())["accounts"]]
+    assert set(staging_passwords).isdisjoint(local_passwords)
+    with SessionLocal() as session:
+        owner = session.scalar(
+            select(User).where(User.email == "sam-application-owner@staging.local")
+        )
+        assert owner is not None and owner.role == "application_owner"
+        assigned = session.scalars(
+            select(Asset.id).where(Asset.assigned_owner_user_id == owner.id)
+        ).all()
+        assert set(assigned) == {"STAGING-OWNER-ASSET"}

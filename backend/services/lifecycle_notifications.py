@@ -240,4 +240,81 @@ def list_lifecycle_notifications(
         event.actor_id for _notification, event, _asset in rows if event.actor_id is not None
     ]
     actors = session.scalars(select(User).where(User.id.in_(actor_ids))).all() if actor_ids else []
-    actor_emails = {actor.id: actor.em
+    actor_emails = {actor.id: actor.email for actor in actors}
+    attempts_by_notification: dict[str, list[LifecycleNotificationAttempt]] = {}
+    for attempt in attempt_rows:
+        attempts_by_notification.setdefault(attempt.notification_id, []).append(attempt)
+    items = []
+    for notification, event, asset in rows:
+        attempts = attempts_by_notification.get(notification.id, [])
+        provider_reference = next(
+            (
+                attempt.provider_reference
+                for attempt in reversed(attempts)
+                if attempt.provider_reference
+            ),
+            None,
+        )
+        cmdb_event = cmdb_by_correlation.get(event.correlation_id or "")
+        try:
+            attributes = json.loads(asset.attributes or "{}")
+        except (TypeError, ValueError):
+            attributes = {}
+        business_service = attributes.get("business_service") or attributes.get("service_name")
+        items.append(
+            {
+                "id": notification.id,
+                "event_id": event.id,
+                "asset_id": asset.id,
+                "asset_name": asset.name,
+                "asset_kind": asset.kind,
+                "asset_owner": asset.owner,
+                "business_service": business_service,
+                "event_action": event.action,
+                "actor_id": event.actor_id,
+                "actor_email": actor_emails.get(event.actor_id),
+                "previous_status": event.previous_status,
+                "new_status": event.new_status,
+                "reason": event.reason,
+                "idempotency_key": event.idempotency_key,
+                "source_system": event.source_system,
+                "correlation_id": event.correlation_id,
+                "recipient": notification.recipient,
+                "status": notification.status,
+                "attempt_count": notification.attempt_count,
+                "last_attempt_at": notification.last_attempt_at,
+                "next_retry_at": notification.next_retry_at,
+                "last_error": notification.last_error,
+                "provider_reference": provider_reference,
+                "cmdb_sync_event_id": cmdb_event.id if cmdb_event else None,
+                "cmdb_provider": cmdb_event.provider if cmdb_event else None,
+                "cmdb_sync_status": cmdb_event.status if cmdb_event else None,
+                "cmdb_external_reference": (
+                    (cmdb_event.provider_reference or cmdb_event.external_id)
+                    if cmdb_event
+                    else None
+                ),
+                "cmdb_last_error": cmdb_event.last_error if cmdb_event else None,
+                "sent_at": notification.sent_at,
+                "acknowledged_by": notification.acknowledged_by,
+                "acknowledged_at": notification.acknowledged_at,
+                "created_at": notification.created_at,
+                "attempts": [
+                    {
+                        "id": attempt.id,
+                        "attempt_number": attempt.attempt_number,
+                        "status": attempt.status,
+                        "attempted_at": attempt.attempted_at,
+                        "completed_at": attempt.completed_at,
+                        "error": attempt.error,
+                        "provider_reference": attempt.provider_reference,
+                    }
+                    for attempt in attempts
+                ],
+            }
+        )
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+def utc_now() -> str:
+    return datetime.now(UTC).isoformat()

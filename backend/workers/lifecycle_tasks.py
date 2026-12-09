@@ -193,4 +193,47 @@ def deliver_lifecycle_notification(self, notification_id: str) -> dict[str, str]
 def recover_lifecycle_notifications() -> dict[str, int]:
     """Requeue due notifications and recover attempts stranded by worker loss."""
     timestamp = now()
-    expired_running = (datetime.now(UTC
+    expired_running = (datetime.now(UTC) - timedelta(minutes=10)).isoformat()
+    with SessionLocal() as session:
+        rows = session.scalars(
+            select(LifecycleNotification)
+            .where(
+                or_(
+                    LifecycleNotification.status == "queued",
+                    (LifecycleNotification.status == "retry_scheduled")
+                    & (LifecycleNotification.next_retry_at <= timestamp),
+                    (LifecycleNotification.status == "running")
+                    & (LifecycleNotification.last_attempt_at <= expired_running),
+                )
+            )
+            .order_by(LifecycleNotification.created_at, LifecycleNotification.id)
+            .limit(100)
+        ).all()
+        ids = [row.id for row in rows]
+        for row in rows:
+            if row.status == "running":
+                last_attempt = session.scalar(
+                    select(LifecycleNotificationAttempt).where(
+                        LifecycleNotificationAttempt.notification_id == row.id,
+                        LifecycleNotificationAttempt.attempt_number == row.attempt_count,
+                    )
+                )
+                if last_attempt and last_attempt.status == "running":
+                    last_attempt.status = "interrupted"
+                    last_attempt.error = "Worker lease expired before delivery completion"
+                    last_attempt.completed_at = timestamp
+                    record_event(
+                        session,
+                        None,
+                        "lifecycle_notification.attempt_interrupted",
+                        "lifecycle_notification",
+                        row.id,
+                        {"attempt_number": last_attempt.attempt_number},
+                    )
+                row.status = "retry_scheduled"
+                row.next_retry_at = timestamp
+                row.last_error = "Worker lease expired before delivery completion"
+        session.commit()
+    for notification_id in ids:
+        deliver_lifecycle_notification.delay(notification_id)
+    return {"dispatched": len(ids)}

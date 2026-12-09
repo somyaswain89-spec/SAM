@@ -191,4 +191,56 @@ def process_asset_export(self, job_id: str) -> dict:
     try:
         job = session.get(ImportJob, job_id)
         if job is None or job.job_type != "export":
-            return {"status": "miss
+            return {"status": "missing"}
+        job.status = "running"
+        job.task_id = self.request.id
+        job.updated_at = now()
+        session.commit()
+        assets = session.scalars(select(Asset).order_by(Asset.id)).all()
+        path = Path(job.result_path or "").resolve()
+        export_root = (UPLOAD_DIR / "exports").resolve()
+        if export_root not in path.parents:
+            raise ValueError("Export path is outside managed export storage")
+        with path.open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(
+                stream,
+                fieldnames=[
+                    "id",
+                    "name",
+                    "kind",
+                    "classification",
+                    "owner",
+                    "environment",
+                    "criticality",
+                    "compliance",
+                    "status",
+                    "waf",
+                ],
+            )
+            writer.writeheader()
+            for asset in assets:
+                row = {key: getattr(asset, key) for key in writer.fieldnames}
+                for key, value in row.items():
+                    if isinstance(value, str) and value.startswith(("=", "+", "-", "@")):
+                        row[key] = "'" + value
+                writer.writerow(row)
+        job.status = "completed"
+        job.total_rows = len(assets)
+        job.processed_rows = len(assets)
+        job.updated_at = now()
+        session.commit()
+        return {"status": job.status, "rows": len(assets)}
+    except Exception:
+        session.rollback()
+        job = session.get(ImportJob, job_id)
+        if job:
+            job.status = "failed"
+            job.error_summary = json.dumps(
+                [{"error": "Export failed due to an unexpected processing error"}]
+            )
+            job.updated_at = now()
+            session.commit()
+        logger.exception("asset_export_failed", extra={"job_id": job_id})
+        raise
+    finally:
+        session.close()

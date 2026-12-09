@@ -227,4 +227,221 @@ def _servicenow_asset_values(ci: ServiceNowCI, timestamp: str) -> dict:
         "hostname": ci.hostname,
         "ip_address": ci.ip_address,
         "operating_system": ci.os,
-        "manufacturer":
+        "manufacturer": ci.manufacturer,
+        "model": ci.model,
+        "class_name": ci.class_name,
+        "source_updated_at": ci.updated_at,
+    }
+    attributes = {key: value for key, value in attributes.items() if value is not None}
+    install = (ci.install_status or "").strip().lower()
+    return {
+        "id": f"servicenow:{ci.table}:{ci.provider_id}"[:120],
+        "name": ci.name[:255],
+        "kind": kind,
+        "classification": _normalize_exposure(ci.exposure),
+        "owner": "",
+        "environment": (ci.environment or "Unknown")[:80],
+        "criticality": _criticality(ci.criticality),
+        "compliance": None,
+        "status": "Retired" if install in {"7", "retired"} else "Active",
+        "waf": None,
+        "source": "servicenow",
+        "source_id": f"{ci.table}:{ci.provider_id}",
+        "attributes": json.dumps(attributes, sort_keys=True),
+        "updated_at": timestamp,
+    }
+
+
+def _sync_servicenow(session: Session, run_id: str) -> tuple[int, int]:
+    adapter = ServiceNowAdapter()
+    timestamp = datetime.now(UTC).isoformat()
+    records_read = 0
+    written = 0
+    for ci in adapter.iter_records():
+        asset, created = _upsert_asset(session, _servicenow_asset_values(ci, timestamp))
+        if created:
+            digest = hashlib.sha256(f"servicenow:{ci.table}:{ci.provider_id}".encode()).hexdigest()
+            record_lifecycle_event(
+                session,
+                asset=asset,
+                action="create",
+                source_system="SAM",
+                previous_status="Unregistered",
+                new_status=asset.status,
+                reason="Asset added from a ServiceNow CMDB inventory synchronization.",
+                idempotency_key=f"asset:servicenow:{digest}",
+                correlation_id=f"sam:servicenow:{digest[:40]}",
+                created_at=timestamp,
+            )
+        written += 1
+        records_read += 1
+        if records_read % 500 == 0:
+            _save_progress(session, run_id, records_read, written)
+    session.flush()
+    _save_progress(session, run_id, records_read, written)
+    return records_read, written
+
+
+def _sync_threat_intel(session: Session, run_id: str) -> tuple[int, int]:
+    cves = all_finding_cves(session)
+    snapshot = ThreatIntelAdapter().fetch(cves)
+    updated_at = datetime.now(UTC).isoformat()
+    values_by_cve: dict[str, dict] = {}
+    for item in snapshot.kev:
+        values_by_cve[item.cve] = {
+            "kev_listed": True,
+            "kev_catalog_version": snapshot.catalog_version,
+            "kev_date_added": item.date_added,
+            "kev_due_date": item.due_date,
+            "kev_vendor": item.vendor,
+            "kev_product": item.product,
+            "kev_vulnerability_name": item.vulnerability_name,
+            "kev_short_description": item.short_description,
+            "kev_required_action": item.required_action,
+            "kev_ransomware_use": item.ransomware_use,
+            "updated_at": updated_at,
+        }
+    for epss_item in snapshot.epss:
+        epss_values = {
+            "epss_score": epss_item.score,
+            "epss_percentile": epss_item.percentile,
+            "epss_date": epss_item.score_date,
+            "updated_at": updated_at,
+        }
+        values_by_cve.setdefault(epss_item.cve, {}).update(epss_values)
+    for cve in cves:
+        normalized_cve = cve.upper()
+        if normalized_cve.startswith("CVE-"):
+            values_by_cve.setdefault(normalized_cve, {"updated_at": updated_at})
+
+    # The new catalog and score set were fully fetched and validated before replacing this snapshot.
+    session.execute(
+        update(ThreatIntelRecord).values(
+            kev_listed=False,
+            kev_catalog_version=None,
+            kev_date_added=None,
+            kev_due_date=None,
+            kev_vendor=None,
+            kev_product=None,
+            kev_vulnerability_name=None,
+            kev_short_description=None,
+            kev_required_action=None,
+            kev_ransomware_use=None,
+            epss_score=None,
+            epss_percentile=None,
+            epss_date=None,
+            updated_at=updated_at,
+        )
+    )
+    keys = list(values_by_cve)
+    existing: dict[str, ThreatIntelRecord] = {}
+    for start in range(0, len(keys), 800):
+        rows = session.scalars(
+            select(ThreatIntelRecord).where(ThreatIntelRecord.cve.in_(keys[start : start + 800]))
+        ).all()
+        existing.update({row.cve: row for row in rows})
+    for cve, values in values_by_cve.items():
+        record = existing.get(cve)
+        if record is None:
+            record = ThreatIntelRecord(cve=cve, kev_listed=False, updated_at=updated_at)
+            session.add(record)
+        for key, value in values.items():
+            setattr(record, key, value)
+
+    records_read = len(snapshot.kev) + len(snapshot.epss)
+    records_written = len(values_by_cve)
+    _save_progress(session, run_id, records_read, records_written)
+    return records_read, records_written
+
+
+def run_sync(session: Session, source: str, run_id: str) -> dict:
+    """Execute an explicitly requested sync and persist its final outcome."""
+    run = session.get(SyncRun, run_id)
+    if run is None or run.source != source:
+        raise IntegrationError("Sync run does not exist")
+    if run.status != "queued":
+        return {
+            "status": run.status,
+            "records_read": run.records_read,
+            "records_written": run.records_written,
+        }
+    claimed = cast(
+        CursorResult,
+        session.execute(
+            update(SyncRun)
+            .where(SyncRun.id == run_id, SyncRun.source == source, SyncRun.status == "queued")
+            .values(status="running")
+        ),
+    )
+    if claimed.rowcount != 1:
+        session.rollback()
+        current = session.get(SyncRun, run_id)
+        if current is None:
+            raise IntegrationError("Sync run does not exist")
+        return {
+            "status": current.status,
+            "records_read": current.records_read,
+            "records_written": current.records_written,
+        }
+    session.commit()
+    try:
+        if source == "qualys":
+            read, written = _sync_qualys(session, run_id)
+        elif source == "servicenow":
+            read, written = _sync_servicenow(session, run_id)
+        elif source == "threat_intel":
+            read, written = _sync_threat_intel(session, run_id)
+        else:
+            raise IntegrationError("Unknown connector")
+        completed_run = session.get(SyncRun, run_id)
+        if completed_run is None:
+            raise RuntimeError("Sync run disappeared before completion")
+        completed_run.status = "completed"
+        completed_run.records_read = read
+        completed_run.records_written = written
+        completed_run.finished_at = datetime.now(UTC).isoformat()
+        completed_run.error = None
+        record_event(
+            session,
+            None,
+            "integration.sync.completed",
+            "sync_run",
+            run_id,
+            {"source": source, "records_read": read, "records_written": written},
+        )
+        session.commit()
+        notification_ids = session.info.pop("lifecycle_notification_ids", [])
+        if notification_ids:
+            from backend.workers.lifecycle_tasks import deliver_lifecycle_notification
+
+            for notification_id in notification_ids:
+                try:
+                    deliver_lifecycle_notification.delay(notification_id)
+                except Exception:
+                    # The durable queued row is recovered by the lifecycle outbox sweep.
+                    logger.exception(
+                        "lifecycle_notification_enqueue_failed",
+                        extra={"notification_id": notification_id, "sync_run_id": run_id},
+                    )
+        return {"status": "completed", "records_read": read, "records_written": written}
+    except Exception as exc:
+        session.rollback()
+        run = session.get(SyncRun, run_id)
+        if run is not None:
+            run.status = "failed"
+            run.finished_at = datetime.now(UTC).isoformat()
+            run.error = (
+                str(exc)[:500]
+                if isinstance(exc, IntegrationError)
+                else "Sync failed; see protected worker logs"
+            )
+            record_event(
+                session,
+                None,
+                "integration.sync.failed",
+                "sync_run",
+                run_id,
+                {"source": source, "error": run.error},
+            )
+            session.commit()
+        raise

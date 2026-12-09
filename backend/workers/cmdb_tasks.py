@@ -183,4 +183,37 @@ def deliver_cmdb_event(event_id: str) -> dict[str, str]:
 
 @celery_app.task(name="sam.recover_cmdb_outbox")
 def recover_cmdb_outbox() -> dict[str, int]:
-    """Re-dispatch due event
+    """Re-dispatch due events and recover jobs lost after a worker crash."""
+    session = SessionLocal()
+    try:
+        timestamp = now()
+        rows = session.scalars(
+            select(CMDBSyncEvent)
+            .where(
+                or_(
+                    CMDBSyncEvent.status == "queued",
+                    (CMDBSyncEvent.status == "retry_scheduled")
+                    & (CMDBSyncEvent.next_attempt_at <= timestamp),
+                    (CMDBSyncEvent.status == "running")
+                    & (
+                        CMDBSyncEvent.last_attempt_at
+                        <= (datetime.now(UTC) - timedelta(minutes=10)).isoformat()
+                    ),
+                )
+            )
+            .order_by(CMDBSyncEvent.created_at, CMDBSyncEvent.id)
+            .limit(100)
+        ).all()
+        ids = [row.id for row in rows]
+        for row in rows:
+            if row.status == "running":
+                row.status = "retry_scheduled"
+                row.next_attempt_at = timestamp
+                row.last_error = "Worker did not record completion before its lease expired"
+                row.updated_at = timestamp
+        session.commit()
+        for event_id in ids:
+            deliver_cmdb_event.delay(event_id)
+        return {"dispatched": len(ids)}
+    finally:
+        session.close()

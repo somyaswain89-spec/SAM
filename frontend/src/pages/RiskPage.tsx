@@ -130,4 +130,46 @@ export function RiskPage() {
         <p>Current version: <strong>{query.data.scorePolicy.model_name} v{query.data.scorePolicy.version}</strong>. Saving publishes a new version and records the change in the audit trail.</p>
         {draft && <form className="form-grid" onSubmit={(event) => { event.preventDefault(); saveRiskPolicy.mutate(); }}>
           <fieldset disabled={!canManage(user?.role)} className="form-grid">
-          {severities.map((item) => <label key={item}>{item} severity weight<input type="number" min="0" max="100" value={draft.severity_weights[item]} onChange={(event) => setPolicyDraft({ ...draft, severity_weight
+          {severities.map((item) => <label key={item}>{item} severity weight<input type="number" min="0" max="100" value={draft.severity_weights[item]} onChange={(event) => setPolicyDraft({ ...draft, severity_weights: { ...draft.severity_weights, [item]: Number(event.target.value) } })} /></label>)}
+          <label>External exposure points<input type="number" min="0" max="100" value={draft.external_exposure_points} onChange={(event) => setPolicyDraft({ ...draft, external_exposure_points: Number(event.target.value) })} /></label>
+          <label>Critical asset points<input type="number" min="0" max="100" value={draft.critical_asset_points} onChange={(event) => setPolicyDraft({ ...draft, critical_asset_points: Number(event.target.value) })} /></label>
+          <label>KEV points<input type="number" min="0" max="100" value={draft.kev_points} onChange={(event) => setPolicyDraft({ ...draft, kev_points: Number(event.target.value) })} /></label>
+          <label>Maximum EPSS points<input type="number" min="0" max="100" value={draft.epss_max_points} onChange={(event) => setPolicyDraft({ ...draft, epss_max_points: Number(event.target.value) })} /></label>
+          <label>Age points per week<input type="number" min="0" max="100" value={draft.age_week_points} onChange={(event) => setPolicyDraft({ ...draft, age_week_points: Number(event.target.value) })} /></label>
+          <label>Maximum age points<input type="number" min="0" max="100" value={draft.age_max_points} onChange={(event) => setPolicyDraft({ ...draft, age_max_points: Number(event.target.value) })} /></label>
+          <label>P1 threshold<input type="number" min="1" max="100" value={draft.priority_p1_threshold} onChange={(event) => setPolicyDraft({ ...draft, priority_p1_threshold: Number(event.target.value) })} /></label>
+          <label>P2 threshold<input type="number" min="1" max="100" value={draft.priority_p2_threshold} onChange={(event) => setPolicyDraft({ ...draft, priority_p2_threshold: Number(event.target.value) })} /></label>
+          <label>P3 threshold<input type="number" min="1" max="100" value={draft.priority_p3_threshold} onChange={(event) => setPolicyDraft({ ...draft, priority_p3_threshold: Number(event.target.value) })} /></label>
+          <label>Change reason<input required minLength={5} maxLength={500} value={draft.change_reason} onChange={(event) => setPolicyDraft({ ...draft, change_reason: event.target.value })} /></label>
+          </fieldset>
+          {canManage(user?.role) && <button className="primary" disabled={saveRiskPolicy.isPending}>{saveRiskPolicy.isPending ? 'Publishing…' : 'Publish scoring policy version'}</button>}
+          {saveRiskPolicy.error && <div className="notice error">{saveRiskPolicy.error.message}</div>}
+        </form>}
+      </Panel>
+
+      <Panel title="Severity SLA policy">
+        <ApiTable rows={query.data.policies.items} columns={[{ key: 'severity', label: 'Severity' }, { key: 'remediation_days', label: 'Remediation days' }, { key: 'warning_days', label: 'Warn before due (days)' }, { key: 'escalation_days', label: 'Escalate after overdue days' }, { key: 'version', label: 'Version' }, { key: 'updated_at', label: 'Updated' }]} />
+        <small>{query.data.policies.method}</small>
+        {canManage(user?.role) && <form className="form-grid" onSubmit={(event) => { event.preventDefault(); saveSla.mutate(); }}>
+          <label>Severity<select value={severity} onChange={(event) => { setSeverity(event.target.value as Severity); setSlaDraft(null); }}>{severities.map((item) => <option key={item}>{item}</option>)}</select></label>
+          <label>Remediation calendar days<input type="number" min="1" max="3650" value={activeSlaDraft.remediationDays} onChange={(event) => setSlaDraft({ ...activeSlaDraft, remediationDays: Number(event.target.value) })} /></label>
+          <label>Warning days before due<input type="number" min="0" max="3650" value={activeSlaDraft.warningDays} onChange={(event) => setSlaDraft({ ...activeSlaDraft, warningDays: Number(event.target.value) })} /></label>
+          <label>Escalation days after due<input value={activeSlaDraft.escalationDays} onChange={(event) => setSlaDraft({ ...activeSlaDraft, escalationDays: event.target.value })} /><small>Comma-separated ascending values, such as 7, 14.</small></label>
+          <label>Change reason<input required minLength={5} maxLength={500} value={activeSlaDraft.changeReason} onChange={(event) => setSlaDraft({ ...activeSlaDraft, changeReason: event.target.value })} /></label>
+          <button className="primary" disabled={saveSla.isPending}>{saveSla.isPending ? 'Saving…' : 'Publish SLA version'}</button>
+          {saveSla.error && <div className="notice error">{saveSla.error.message}</div>}
+        </form>}
+      </Panel>
+
+      <Panel title={`${severity} SLA policy history`}>
+        {slaHistory.isPending ? <Loading /> : slaHistory.error ? <LoadError message={slaHistory.error.message} retry={() => void slaHistory.refetch()} /> : <ApiTable rows={slaHistory.data.items} columns={[{ key: 'version', label: 'Version' }, { key: 'remediation_days', label: 'Remediation days' }, { key: 'warning_days', label: 'Warning days' }, { key: 'escalation_days', label: 'Escalation days' }, { key: 'change_reason', label: 'Reason' }, { key: 'created_at', label: 'Changed at' }]} />}
+      </Panel>
+
+      <Panel title="SLA forecast">
+        <h3>Breached</h3><ApiTable rows={query.data.forecast.breached} columns={[{ key: 'findingId', label: 'Finding' }, { key: 'title', label: 'Title' }, { key: 'assetId', label: 'Asset' }, { key: 'dueSource', label: 'Due source' }, { key: 'daysRemaining', label: 'Days overdue' }, { key: 'escalationTier', label: 'Escalation tier' }]} />
+        <h3>Within warning window</h3><ApiTable rows={query.data.forecast.atRiskNext7Days} columns={[{ key: 'findingId', label: 'Finding' }, { key: 'title', label: 'Title' }, { key: 'assetId', label: 'Asset' }, { key: 'dueSource', label: 'Due source' }, { key: 'daysRemaining', label: 'Days remaining' }, { key: 'warningDays', label: 'Warning window' }]} />
+        <small>{query.data.forecast.forecastMethod}</small>
+      </Panel>
+    </>}
+  </>;
+}

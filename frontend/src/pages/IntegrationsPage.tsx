@@ -50,4 +50,37 @@ export function IntegrationsPage() {
       </Panel>}
       <Panel title="ServiceNow ticketing">
         <div className="metric-grid"><div className="metric"><span>Incident write access</span><strong>{status.data.ticketWriteConfigured ? 'enabled' : 'not configured'}</strong></div></div>
-        
+        <p className="muted">Ticket creation uses a separate, explicitly enabled ServiceNow writer account. SAM stores the external reference and idempotency state; it never claims success until ServiceNow confirms the incident.</p>
+      </Panel>
+      <Panel title="AI security analyst">
+        <div className="metric-grid"><div className="metric"><span>Provider status</span><strong>{status.data.aiAnalystConfigured ? 'enabled' : 'not configured'}</strong></div></div>
+        <p className="muted">AI answers require an API key, model, explicit enablement, and approval to send bounded SAM asset and vulnerability data to the configured provider. The provider key stays on the API server.</p>
+      </Panel>
+      <div className="stack">
+        {status.data.connectors.map((connector) => <Panel key={connector.id} title={connector.name}>
+          <div className="metric-grid">
+            <div className="metric"><span>Configuration</span><strong>{connector.status}</strong></div>
+            <div className="metric"><span>Available operations</span><strong>{connector.capabilities.filter((item) => item !== 'connection_test').join(', ')}</strong></div>
+            {connector.tables && <div className="metric"><span>CMDB tables</span><strong>{connector.tables.join(', ')}</strong></div>}
+          </div>
+          {canManage && <div className="actions">
+            <button className="secondary" disabled={!connector.configured || test.isPending} onClick={() => test.mutate(connector.id)}>{test.isPending && test.variables === connector.id ? 'Checking…' : 'Test connection'}</button>
+            <button className="primary" disabled={!connector.configured || sync.isPending} onClick={() => sync.mutate(connector.id)}>{sync.isPending && sync.variables === connector.id ? 'Queueing…' : 'Start sync'}</button>
+          </div>}
+        </Panel>)}
+      </div>
+      {test.data && <div className="notice success" role="status">Connection confirmed by {test.data.provider}.</div>}
+      {test.error && <div className="notice error" role="alert">{test.error.message}</div>}
+      {sync.data && <div className="notice success" role="status">Sync request queued: {sync.data.id}.</div>}
+      {sync.error && <div className="notice error" role="alert">{sync.error.message}</div>}
+      <Panel title="Recent synchronization runs">
+        <ApiTable rows={status.data.recentRuns} columns={[
+          { key: 'source', label: 'Source' }, { key: 'status', label: 'Status' },
+          { key: 'started_at', label: 'Started' }, { key: 'finished_at', label: 'Finished' },
+          { key: 'records_read', label: 'Records read' }, { key: 'records_written', label: 'Records written' },
+          { key: 'error', label: 'Error' },
+        ]} />
+      </Panel>
+    </>}
+  </>;
+}

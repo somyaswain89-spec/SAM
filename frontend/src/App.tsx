@@ -117,4 +117,14 @@ export function App() {
       <Route path="/lifecycle-notifications" element={<RoleProtected roles={['admin', 'security_admin', 'analyst']}><LifecycleNotificationsPage /></RoleProtected>} />
       <Route path="/threats" element={<ThreatsPage />} />
       <Route path="/analyst" element={<AnalystPage />} />
-      <Route path="/governance" element={<GovernanceP
+      <Route path="/governance" element={<GovernancePage />} />
+      <Route path="/workflows" element={<WorkflowsPage />} />
+      <Route path="/containment" element={<ContainmentPage />} />
+      <Route path="/integrations" element={<IntegrationsPage />} />
+      <Route path="/users" element={<UsersPage />} />
+      <Route path="/reports" element={<DataFeaturePage title="Executive report" description="Generate a current report from persisted SAM records." endpoint="/reports/executive" />} />
+      <Route path="/audit" element={<DataFeaturePage title="Audit log" description="Security events and chain integrity verification." endpoint="/audit" />} />
+      <Route path="*" element={<PageNotFound />} />
+    </Route>
+  </Routes>;
+}
