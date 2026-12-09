@@ -4,7 +4,7 @@
 
 This report describes the current working tree on `enterprise-transformation`; it is not a production-readiness certification. The application remains the existing FastAPI, SQLAlchemy/Alembic, React/TypeScript, PostgreSQL, Redis and Celery system. No `main` merge or production release was performed.
 
-The local checkout was at `c559141` before this work; the GitHub `enterprise-transformation` branch was at `77d7d9ea8101e601b758858bbce12a0124cf69c7` when checked. Local Git metadata is read-only in this environment. The delivery report states whether the GitHub branch was updated and lists remaining external dependencies.
+The local checkout was at `c559141` before this work; the GitHub `enterprise-transformation` branch was at `77d7d9ea8101e601b758858bbce12a0124cf69c7` when checked. This implementation was synced to that branch as commit `83da5e21d8d65449822de552c7b52ee5cd57876e`, using a non-forced expected-head update. Local Git metadata remains read-only, so the local `HEAD` still reflects the original checkout.
 
 ## Implemented and verified in the current working tree
 
@@ -45,7 +45,7 @@ The local QA launcher uses a private ignored `.sam-local` SQLite database and QA
 - The AI Analyst uses SAM records and enforces owner scope, but when no approved provider is configured it must remain explicitly limited/unavailable. Full evidence-grounded cross-module answers and robust adversarial prompt-injection evaluation remain outstanding.
 - E2E currently covers six security/workspace journeys, not every journey listed in the implementation mandate. CMDB-originated updates, decommission notifications, owner portal, compliance, attack paths and AI need dedicated browser journeys.
 - Dependency vulnerability scanning, security assessment against ASVS, production TLS/secrets/log-retention review, backup/restore rehearsal and production deployment checks remain outstanding.
-- Local `.git` metadata is read-only in this environment; remote branch synchronization, if performed, uses the authorized GitHub connection and must preserve `enterprise-transformation` without touching `main`.
+- The remote update used the authorized GitHub connection on `enterprise-transformation`; `main` was not changed. Local `.git` metadata is read-only, so the local checkout itself still shows its workspace changes as uncommitted.
 
 ## Status
 
